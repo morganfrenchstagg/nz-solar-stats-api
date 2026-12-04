@@ -10,6 +10,14 @@
 		// Static pages, e.g. /forecast. Other paths fall through to the Worker.
 		"directory": "./public"
 	},
+	"cache": {
+		// Cloudflare serves a cached response without running the Worker for as
+		// long as its Cache-Control allows: until the job storing its data is
+		// next due (src/endpoints/cacheControl.ts). Errors are no-store, so
+		// they're never kept. The Worker version is in the cache key, so a
+		// deploy starts with nothing cached.
+		"enabled": true
+	},
 	"triggers": {
 		// Daily at 6–7am NZ time, refreshing GXP solar capacity from EMI;
 		// every 10 minutes, estimating solar output into DATASET; five minutes

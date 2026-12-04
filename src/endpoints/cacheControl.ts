@@ -32,7 +32,8 @@ const REFRESHES = {
 
 export type Refresh = keyof typeof REFRESHES;
 
-// Lets a response be cached until its data's next due to be stored again.
+// Lets a response be cached, by browsers and by Cloudflare (`cache` in
+// wrangler.jsonc), until its data's next due to be stored again.
 export function cacheUntilStale(c: AppContext, refresh: Refresh, now = new Date()): void {
 	// Set on c.res, which Hono merges into the response chanfana makes from
 	// what an endpoint returns.
