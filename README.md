@@ -40,6 +40,8 @@ Each response can be cached (`Cache-Control: public, max-age=…`) until the job
 
 Errors aren't cached (`no-store`): a day or period missing now can be stored by the next run.
 
+Cloudflare caches them as well as browsers (Workers Cache, `cache` in `wrangler.jsonc`), so a cached response is served without running the Worker or reading D1 or R2. Its cache is tiered: each data centre keeps its own copies and asks a smaller set of upper-tier ones on a miss. The Worker version is part of the cache key, so a deploy starts with nothing cached. The OpenAPI docs set no `Cache-Control`, so Cloudflare keeps them for its default two hours, which is safe because they only change with a deploy. With caching on, every request is billed as a Workers request, including those for the static pages in `public/`.
+
 ## Solar production job
 
 A second cron trigger, every 10 minutes, estimates yesterday's and today's solar output (`src/production/job.ts`) and stores each NZ date as one JSON file in the `nz-solar-stats-dataset` R2 bucket (binding `DATASET`), at `solar-production/YYYY-MM-DD.json`, replacing the last. The `/solar-production` endpoints only read these files, so a request never calls Open-Meteo or works anything out. Today's file has live values as at the run, which is its `time`. Yesterday's is redone through the day after, so it ends up with the satellite's last readings and the forecast fetched once the day was over; older days are kept as they were, building up a history from when the job started. Future days aren't estimated.
