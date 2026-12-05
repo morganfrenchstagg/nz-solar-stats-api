@@ -19,7 +19,7 @@
 // are the fair test; the overall ratio is roughly the share exported. Farms
 // export everything they generate, so they test the model's level directly.
 import { readFileSync, writeFileSync } from "node:fs";
-import { type GxpLocation, weatherPoints, type WeatherPoints } from "../src/production/blend.ts";
+import { type GxpLocation, weatherPoints } from "../src/production/blend.ts";
 import { capacityAt, type CapacityMonth } from "../src/production/capacity.ts";
 import type { SolarCapacity } from "../src/production/estimate.ts";
 import gxpLocations from "../src/production/gxpLocations.json" with { type: "json" };
@@ -30,6 +30,8 @@ import {
 	median,
 	modelKwh,
 	nzMidnight,
+	openMeteoPoints,
+	type SatellitePoints,
 	SKIES,
 	skyOf,
 	stdDev,
@@ -295,7 +297,8 @@ async function backtest(target: string, verbose: boolean): Promise<Result> {
 		target,
 		name: site.description,
 		series: solar,
-		points: weatherPoints(site, locations[gxp], latest.distributedMw),
+		// The pixels Open-Meteo's satellite is asked for, as the API's fallback does.
+		points: openMeteoPoints(weatherPoints(site, locations[gxp], latest.distributedMw)),
 		capacityAt: capacityOn,
 		kwPerIcp: (latest.distributedMw * 1000) / latest.icpCount,
 	});
@@ -307,7 +310,7 @@ async function compare(subject: {
 	name: string;
 	series: Days[];
 	// Where to take the weather, as the API would.
-	points: WeatherPoints;
+	points: SatellitePoints;
 	capacityAt: (date: string) => SolarCapacity;
 	kwPerIcp: number | null;
 }): Promise<Result> {

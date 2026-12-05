@@ -40,7 +40,7 @@ export async function runProductionJob(
 	// Each day is stored on its own, so one failing doesn't hold up the other.
 	for (const date of [previousDate(today), today]) {
 		try {
-			const estimate = await estimateDay(env.DB, date, now);
+			const estimate = await estimateDay(env.DB, env.DATASET, date, now);
 			await env.DATASET.put(estimateKey(date), JSON.stringify(estimate), {
 				httpMetadata: { contentType: "application/json" },
 			});
@@ -67,7 +67,7 @@ export async function storeDashboardReadings(db: D1Database, dashboard: HttpRequ
 
 // Every GXP's distributed solar output through an NZ date, and at `now` if
 // it's today.
-export async function estimateDay(db: D1Database, date: string, now: Date) {
+export async function estimateDay(db: D1Database, bucket: R2Bucket, date: string, now: Date) {
 	// Each GXP's recent month-end snapshots: its capacity on the date is the
 	// latest plus growth since at its recent rate (see production/capacity.ts).
 	const { results: months } = await db
@@ -88,7 +88,7 @@ export async function estimateDay(db: D1Database, date: string, now: Date) {
 		.all<{ gxp: string; farmMw: number }>();
 	const capacity = gxpCapacities(months, new Map(farms.map((farm) => [farm.gxp, farm.farmMw])), date);
 
-	const weather = await getWeather(db, capacity.gxps.map(weatherLocation), date, now);
+	const weather = await getWeather(db, bucket, capacity.gxps.map(weatherLocation), date, now);
 	const ranui = ranuiFarm(date, await ranuiReadingsOn(db, date));
 	return productionEstimate(date, capacity, weather, date === nzDate(now) ? now : null, now, ranui ? [ranui] : []);
 }
@@ -168,7 +168,7 @@ export function productionEstimate(
 		capacityMonthEnd,
 		weatherFetchedAt: weather.fetchedAt,
 		observedUntil: weather.observedUntil === null ? null : new Date(weather.observedUntil).toISOString(),
-		attribution: `Weather data by Open-Meteo.com (CC BY 4.0)${temperatures}; satellite data from JMA/JAXA Himawari; population from ${POPULATION_SOURCE}`,
+		attribution: `Weather data by Open-Meteo.com (CC BY 4.0)${temperatures}; satellite data from JMA's Himawari via NOAA Open Data Dissemination, and JAXA; population from ${POPULATION_SOURCE}`,
 		profileTimes: weather.times.map((time) => new Date(time).toISOString()),
 		// Farms whose own readings are used where there are any.
 		meteredFarms: meteredFarms

@@ -5,6 +5,7 @@ import { ContentfulStatusCode } from "hono/utils/http-status";
 import { runWeatherArchiveJob } from "./aggregates/archive";
 import { runAggregateJob } from "./aggregates/job";
 import { runCapacityJob } from "./capacity/job";
+import { runHimawariJob } from "./himawari/ingest";
 import { solarCapacityRouter } from "./endpoints/solarCapacity/router";
 import {
 	SolarEnergyAnnual,
@@ -82,6 +83,9 @@ export default {
 				// seconds late, so weather that's refreshed every half hour is
 				// refreshed on the half hour and not one run later.
 				await runProductionJob(env, new Date(controller.scheduledTime));
+				break;
+			case CRONS.himawari:
+				await runHimawariJob(env, new Date(controller.scheduledTime));
 				break;
 			case CRONS.aggregate:
 				await runAggregateJob(env, new Date(controller.scheduledTime));

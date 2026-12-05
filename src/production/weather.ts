@@ -8,8 +8,11 @@ import {
 	smoothReadings,
 	stepsThrough,
 	TEMPERATURE_MODEL,
+	type Pixel,
 	type WeatherPoints,
 } from "./blend";
+import { BACKGROUND_DAYS, sunGeometry } from "../himawari/retrieval";
+import { dealtWith, type HimawariState, type IrradianceDay, irradianceKey, LABEL_DELAY_MS, readJson, STATE_KEY } from "../himawari/store";
 
 const OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast";
 const OPEN_METEO_SATELLITE_URL = "https://satellite-api.open-meteo.com/v1/archive";
@@ -20,11 +23,12 @@ const OPEN_METEO_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive";
 export const ARCHIVE_MODEL = "era5_seamless";
 // Every location (and satellite pixel) counts against Open-Meteo's 10,000
 // free calls a day. The forecast for all GXPs is refreshed at most every three
-// hours (125 × 8 calls), and the satellite's ~320 pixels at most every half
-// hour from 10am to 4pm, when most of the day's sunlight falls, and hourly
-// otherwise while the sun's up (about 320 × 25 on December's long days), so a
-// day of the production job stays under 9,000, leaving the weather archive
-// job its ~900. Himawari readings usually reach Open-Meteo half an hour after
+// hours (125 × 8 calls). On a day with no readings from Himawari's scans,
+// Open-Meteo's satellite stands in: its ~320 pixels at most every half hour
+// from 10am to 4pm, when most of the day's sunlight falls, and hourly
+// otherwise while the sun's up (about 320 × 25 on December's long days), so
+// even then a day of the production job stays under 9,000, leaving the
+// weather archive job its ~900. Himawari readings usually reach Open-Meteo half an hour after
 // they're taken, but some days hours after (or not at all, when it's down),
 // so the pixels are only fetched once one of them has newer readings than
 // are cached, or any at all (see hasNewerReadings). A day that's over doesn't change, so its
@@ -84,7 +88,7 @@ export interface DayWeather {
 }
 
 // Where each location's weather was taken (see forecastPoint and
-// satellitePixels), so a cached day is refetched once a GXP's points move.
+// himawariPixels), so a cached day is refetched once a GXP's points move.
 type TakenAt = Record<string, string>;
 
 // Open-Meteo's 15-minute forecast, as cached, or for days long past ERA5's
@@ -99,6 +103,9 @@ export interface SatelliteDay {
 	times: number[];
 	locations: Record<string, Record<Component, (number | null)[]>>;
 	pixels: TakenAt;
+	// Which of the readings from Himawari's scans it was made from, if it was
+	// (see himawariSatellite).
+	himawari?: string;
 }
 
 type OpenMeteoSeries = { time: number[] } & Record<string, (number | null)[]>;
@@ -135,15 +142,18 @@ export function previousDate(date: string): string {
 }
 
 // The day's weather, with satellite irradiance for whatever has already
-// happened and the forecast for the rest.
+// happened and the forecast for the rest. The satellite's is worked out from
+// Himawari's scans (see himawari/ingest.ts) and kept in `bucket`; Open-Meteo's
+// copy of JAXA's irradiance is only asked for on a day there's none of that.
 export async function getWeather(
 	db: D1Database,
+	bucket: R2Bucket,
 	locations: WeatherLocation[],
 	date: string,
 	now: Date,
 ): Promise<DayWeather> {
 	const forecast = await getForecast(db, locations, date, now);
-	const satellite = await getSatellite(db, locations, date, now, forecast);
+	const satellite = await getSatellite(db, bucket, locations, date, now, forecast);
 	return blendWeather(forecast, satellite, locations);
 }
 
@@ -237,7 +247,7 @@ export function preferredArchiveWeather(
 	if (nzDate(new Date(forecast.fetchedAt)) <= forecast.date || !takenAt(forecast.points, locations, forecastPoint)) {
 		return archived;
 	}
-	const own = cached.satellite && takenAt(cached.satellite.pixels, locations, satellitePixels) ? cached.satellite : null;
+	const own = cached.satellite && satelliteTakenAt(cached.satellite, locations) ? cached.satellite : null;
 	const newest = (satellite: SatelliteDay | null) => (satellite && newestReading(satellite)) ?? -Infinity;
 	return { forecast, satellite: newest(own) > newest(archived.satellite) ? own : archived.satellite };
 }
@@ -267,7 +277,7 @@ export function weatherTakenAtPoints(
 ): boolean {
 	return (
 		takenAt(forecast.points, locations, forecastPoint) &&
-		(satellite === null || takenAt(satellite.pixels, locations, satellitePixels))
+		(satellite === null || satelliteTakenAt(satellite, locations))
 	);
 }
 
@@ -322,6 +332,7 @@ async function getForecast(
 // falls back to an older copy, or to nothing.
 async function getSatellite(
 	db: D1Database,
+	bucket: R2Bucket,
 	locations: WeatherLocation[],
 	date: string,
 	now: Date,
@@ -335,7 +346,19 @@ async function getSatellite(
 		.bind(date)
 		.first<string>("data");
 	const previous = current<SatelliteDay>(cached);
-	if (previous && takenAt(previous.pixels, locations, satellitePixels)) {
+
+	const himawari = await himawariSatellite(bucket, locations, date, now, { previous });
+	if (himawari) {
+		if (himawari !== previous) {
+			await db
+				.prepare("INSERT OR REPLACE INTO satellite_irradiance (nz_date, data) VALUES (?, ?)")
+				.bind(date, JSON.stringify(himawari))
+				.run();
+		}
+		return himawari;
+	}
+
+	if (previous && takenAt(previous.pixels, locations, openMeteoPixels)) {
 		if (satelliteIsFinal(previous, sunlit)) return previous;
 		const hour = nzHour(now);
 		const maxAge = hour >= MIDDAY.from && hour < MIDDAY.to ? MIDDAY_SATELLITE_AGE_MS : MAX_SATELLITE_AGE_MS;
@@ -535,7 +558,7 @@ async function hasNewerReadings(
 	date: string,
 	now: Date,
 ): Promise<boolean> {
-	const probe = { ...locations[0], pixels: locations[0].pixels.slice(0, 1) };
+	const probe = { ...locations[0], openMeteoPixels: locations[0].openMeteoPixels.slice(0, 1) };
 	try {
 		const latest = newestReading(await fetchSatellite([probe], date, now));
 		return latest !== null && (newest === null || latest > newest);
@@ -562,7 +585,9 @@ async function fetchSatelliteReadings(
 ): Promise<SatelliteReadings> {
 	// Neighbouring GXPs' people can share a pixel, which is only asked for once.
 	const pixels = [
-		...new Map(locations.flatMap((location) => location.pixels.map((pixel) => [point(pixel), pixel] as const))).values(),
+		...new Map(
+			locations.flatMap((location) => location.openMeteoPixels.map((pixel) => [point(pixel), pixel] as const)),
+		).values(),
 	];
 	const readings: OpenMeteoSatellite[] = [];
 	for (const batch of batches(pixels)) {
@@ -598,7 +623,7 @@ function satelliteDay(
 ): SatelliteDay {
 	const onDay = readings.dates.map((day) => day === date);
 	const ofDay = <T>(values: T[]) => values.filter((_, i) => onDay[i]);
-	const pixelsOf = (location: WeatherLocation) => location.pixels.map((pixel) => readings.pixels.get(point(pixel))!);
+	const pixelsOf = (location: WeatherLocation) => location.openMeteoPixels.map((pixel) => readings.pixels.get(point(pixel))!);
 	const empty = locations.every((location) =>
 		pixelsOf(location).every((pixel) => ofDay(pixel[OPEN_METEO_VARIABLES.ghiWm2]).every((value) => value === null)),
 	);
@@ -614,13 +639,77 @@ function satelliteDay(
 				const average = (component: Component) =>
 					averagePixels(
 						pixelsOf(location).map((pixel) => ofDay(pixel[OPEN_METEO_VARIABLES[component]])),
-						location.pixels.map((pixel) => pixel.weight),
+						location.openMeteoPixels.map((pixel) => pixel.weight),
 					);
 				return [location.id, { ghiWm2: average("ghiWm2"), dniWm2: average("dniWm2"), dhiWm2: average("dhiWm2") }];
 			}),
 		),
-		pixels: Object.fromEntries(locations.map((location) => [location.id, satellitePixels(location)])),
+		pixels: Object.fromEntries(locations.map((location) => [location.id, openMeteoPixels(location)])),
 	};
+}
+
+// An NZ day's satellite irradiance worked out from Himawari's scans, or null
+// if there's no reading of the day at any location. Like Open-Meteo's, a
+// location reads 0 at night once the scans then have been dealt with, and
+// null where there's no reading yet. `previous` is returned as it is if it was
+// made from the same readings at the same pixels, so a day whose readings
+// haven't changed isn't estimated again. With `complete`, only a day whose
+// every reading was worked out on a full fortnight's background will do.
+export async function himawariSatellite(
+	bucket: R2Bucket,
+	locations: WeatherLocation[],
+	date: string,
+	now: Date,
+	{ previous = null, complete = false }: { previous?: SatelliteDay | null; complete?: boolean } = {},
+): Promise<SatelliteDay | null> {
+	const [day, state] = await Promise.all([
+		readJson<IrradianceDay>(bucket, irradianceKey(date)),
+		readJson<HimawariState>(bucket, STATE_KEY),
+	]);
+	if (!day || !state) return null;
+	if (complete && day.history.some((days) => days < BACKGROUND_DAYS)) return null;
+	const times = daySteps(date);
+	const dealt = times.map((time) => dealtWith(state, time - LABEL_DELAY_MS));
+	const version = `${day.revision} ${dealt.filter(Boolean).length}`;
+	if (previous?.himawari === version && takenAt(previous.pixels, locations, himawariPixels)) return previous;
+
+	const rows = times.map((time) => day.times.indexOf(time));
+	let anyReading = false;
+	const readings = Object.fromEntries(
+		locations.map((location) => {
+			const stored = day.gxps[location.id]?.pixels === himawariPixels(location) ? day.gxps[location.id] : null;
+			const night = times.map(
+				(time, i) => dealt[i] && sunGeometry(time, location.forecast.lat, location.forecast.long).cosZenith <= 0,
+			);
+			const series = (values: (number | null)[] | undefined) =>
+				times.map((_, i) => {
+					const value = values && rows[i] !== -1 ? (values[rows[i]] ?? null) : null;
+					if (value !== null && !night[i]) anyReading = true;
+					return value ?? (stored && night[i] ? 0 : null);
+				});
+			return [location.id, { ghiWm2: series(stored?.ghi), dniWm2: series(stored?.dni), dhiWm2: series(stored?.dhi) }];
+		}),
+	);
+	if (!anyReading) return null;
+	return {
+		format: CACHE_FORMAT,
+		date,
+		fetchedAt: now.toISOString(),
+		times,
+		locations: readings,
+		pixels: Object.fromEntries(locations.map((location) => [location.id, himawariPixels(location)])),
+		himawari: version,
+	};
+}
+
+// An NZ date's 10-minute steps, epoch ms: 144, or 138 or 150 when the clocks change.
+function daySteps(date: string): number[] {
+	const steps: number[] = [];
+	const midnightUtc = Date.parse(`${date}T00:00:00Z`);
+	for (let time = midnightUtc - 14 * 60 * 60 * 1000; time < midnightUtc + 12 * 60 * 60 * 1000; time += 10 * 60 * 1000) {
+		if (nzDate(new Date(time)) === date) steps.push(time);
+	}
+	return steps;
 }
 
 // Where a location's forecast and satellite readings are taken, as sent to
@@ -629,7 +718,21 @@ function forecastPoint({ forecast }: WeatherLocation): string {
 	return point(forecast);
 }
 
-function satellitePixels({ pixels }: WeatherLocation): string {
+// Where a satellite day's readings were taken: every pixel for Himawari's
+// scans, or the few Open-Meteo is asked for.
+export function himawariPixels({ pixels }: WeatherLocation): string {
+	return pixelsTakenAt(pixels);
+}
+
+function openMeteoPixels({ openMeteoPixels }: WeatherLocation): string {
+	return pixelsTakenAt(openMeteoPixels);
+}
+
+function satelliteTakenAt(satellite: SatelliteDay, locations: WeatherLocation[]): boolean {
+	return takenAt(satellite.pixels, locations, satellite.himawari === undefined ? openMeteoPixels : himawariPixels);
+}
+
+function pixelsTakenAt(pixels: Pixel[]): string {
 	return pixels.map((pixel) => `${point(pixel)},${pixel.weight}`).join(";");
 }
 

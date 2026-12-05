@@ -34,8 +34,8 @@ describe("resample", () => {
 
 describe("pixelsAround", () => {
 	it("uses five pixels for bigger GXPs and one for small ones", () => {
-		expect(pixelsAround(-43.5, 172.5, 58)).toHaveLength(5);
-		expect(pixelsAround(-43.5, 172.5, 1.2)).toEqual([{ lat: -43.5, long: 172.5 }]);
+		expect(pixelsAround(-43.5, 172.5)).toHaveLength(5);
+		expect(pixelsAround(-43.5, 172.5)[0]).toEqual({ lat: -43.5, long: 172.5 });
 	});
 });
 
@@ -47,19 +47,31 @@ describe("weatherPoints", () => {
 		pixels: [[-40.625, 175.275, 0.46], [-40.475, 175.275, 0.09], [-40.625, 175.325, 0.08]],
 	};
 
+	const pixels = [
+		{ lat: -40.625, long: 175.275, weight: 0.46 },
+		{ lat: -40.475, long: 175.275, weight: 0.09 },
+		{ lat: -40.625, long: 175.325, weight: 0.08 },
+	];
+
 	it("takes the weather where a GXP's people are, weighted by population", () => {
 		expect(weatherPoints(substation, location, 20)).toEqual({
 			forecast: { lat: -40.58, long: 175.29 },
-			pixels: [
-				{ lat: -40.625, long: 175.275, weight: 0.46 },
-				{ lat: -40.475, long: 175.275, weight: 0.09 },
-				{ lat: -40.625, long: 175.325, weight: 0.08 },
-			],
+			pixels,
+			openMeteoPixels: pixels,
 		});
 	});
 
-	it("uses only the most-populated pixel for a small GXP", () => {
-		expect(weatherPoints(substation, location, 4.8).pixels).toEqual([{ lat: -40.625, long: 175.275, weight: 0.46 }]);
+	it("reads the scans at every pixel, and asks Open-Meteo for at most five", () => {
+		const many = { ...location, pixels: Array.from({ length: 8 }, (_, i) => [-40.625, 175.275 + i * 0.05, 0.1]) };
+		const points = weatherPoints(substation, many, 20);
+		expect(points.pixels).toHaveLength(8);
+		expect(points.openMeteoPixels).toEqual(points.pixels.slice(0, 5));
+	});
+
+	it("asks Open-Meteo for only the most-populated pixel for a small GXP", () => {
+		const points = weatherPoints(substation, location, 4.8);
+		expect(points.pixels).toEqual(pixels);
+		expect(points.openMeteoPixels).toEqual([pixels[0]]);
 	});
 
 	it("falls back to the substation for a GXP without a population location", () => {
@@ -67,6 +79,7 @@ describe("weatherPoints", () => {
 		expect(points.forecast).toEqual(substation);
 		expect(points.pixels).toHaveLength(5);
 		expect(points.pixels[0]).toEqual({ ...substation, weight: 1 });
+		expect(weatherPoints(substation, undefined, 2).openMeteoPixels).toEqual([{ ...substation, weight: 1 }]);
 	});
 });
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { modelFingerprint, referenceDay } from "../../src/aggregates/model";
+import gxpLocations from "../../src/production/gxpLocations.json";
 import { SKY_FACTORS } from "../../src/production/blend";
 import { FARM, ROOFTOP } from "../../src/production/estimate";
 
@@ -41,10 +42,11 @@ describe("referenceDay", () => {
 	it("is a day with rooftops and a farm, in sun and cloud, from the satellite and the forecast", () => {
 		const { locations, estimate, energy } = referenceDay();
 
-		// Islington is big enough for five pixels, Blenheim isn't.
-		expect(locations.map((location) => [location.id, location.pixels.length])).toEqual([
-			["ISL", 5],
-			["BLN", 1],
+		// Himawari's scans are read at every pixel each GXP's people are in; for
+		// Open-Meteo, Islington is big enough for five, Blenheim isn't.
+		expect(locations.map((location) => [location.id, location.pixels.length, location.openMeteoPixels.length])).toEqual([
+			["ISL", gxpLocations.gxps.ISL.pixels.length, 5],
+			["BLN", gxpLocations.gxps.BLN.pixels.length, 1],
 		]);
 		expect(estimate.gxps.map((gxp) => [gxp.gxp, gxp.farmMw])).toEqual([
 			["ISL", 5],

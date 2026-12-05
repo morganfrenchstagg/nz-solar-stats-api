@@ -5,6 +5,9 @@ export const CRONS = {
 	// Daily at 6–7am NZ time.
 	capacity: "0 18 * * *",
 	production: "*/10 * * * *",
+	// Himawari's scans, three minutes after each one's files should have
+	// landed and three before the production run that uses them.
+	himawari: "7,17,27,37,47,57 * * * *",
 	// Five minutes after each production run.
 	aggregate: "5,15,25,35,45,55 * * * *",
 	// Twice a day, at NZ night.

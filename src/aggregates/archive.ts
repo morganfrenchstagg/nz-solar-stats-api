@@ -1,5 +1,12 @@
 import { weatherLocation } from "../production/job";
-import { cachedWeather, fetchArchiveWeather, nzDate, preferredArchiveWeather, satelliteIsComplete } from "../production/weather";
+import {
+	cachedWeather,
+	fetchArchiveWeather,
+	himawariSatellite,
+	nzDate,
+	preferredArchiveWeather,
+	satelliteIsComplete,
+} from "../production/weather";
 import { CapacityHistory } from "./capacities";
 import { addDays, datesBetween } from "./periods";
 import { archivedWeatherKey } from "./store";
@@ -30,9 +37,11 @@ const JSON_METADATA = { httpMetadata: { contentType: "application/json" } };
 // when the satellite starts (or the capacity data, if later); then days whose
 // weather was taken where a GXP's isn't any more; then recent days the
 // satellite had gaps in. Each day's is stored in R2, and the aggregate job
-// estimates it on its next run. A day the satellite has gaps in keeps the
-// production job's forecast, if it has one, rather than ERA5's sunlight (see
-// preferredArchiveWeather).
+// estimates it on its next run. The satellite's readings are those worked out
+// from Himawari's scans (see himawari/ingest.ts) where they cover the day,
+// and Open-Meteo's archive of JAXA's otherwise. A day the satellite has gaps
+// in keeps the production job's forecast, if it has one, rather than ERA5's
+// sunlight (see preferredArchiveWeather).
 export async function runWeatherArchiveJob(env: Env, now = new Date()): Promise<string[]> {
 	const db = env.DB;
 	const history = await CapacityHistory.load(db);
@@ -80,11 +89,17 @@ export async function runWeatherArchiveJob(env: Env, now = new Date()): Promise<
 	const fetched = requests.length > 0 ? await fetchArchiveWeather(requests, now, { allowNoSatellite }) : [];
 	const complete = new Set<string>();
 	for (const day of fetched) {
-		let weather = { forecast: day.forecast, satellite: day.satellite };
-		if (satelliteIsComplete(day.forecast, day.satellite)) {
+		const { locations } = requests.find((request) => request.date === day.date)!;
+		// Only once every reading's background is complete: until then they're
+		// worked out again, and the day's asked for again later.
+		const himawari = await himawariSatellite(env.DATASET, locations, day.date, now, { complete: true });
+		let weather = {
+			forecast: day.forecast,
+			satellite: himawari && satelliteIsComplete(day.forecast, himawari) ? himawari : day.satellite,
+		};
+		if (satelliteIsComplete(weather.forecast, weather.satellite)) {
 			complete.add(day.date);
 		} else {
-			const { locations } = requests.find((request) => request.date === day.date)!;
 			weather = preferredArchiveWeather(weather, await cachedWeather(db, day.date), locations);
 		}
 		await env.DATASET.put(archivedWeatherKey(day.date), JSON.stringify(weather), JSON_METADATA);
