@@ -5,6 +5,7 @@ import { runAggregateJob } from "../../src/aggregates/job";
 import { archivedWeatherKey, energyKey, tenMinuteKey } from "../../src/aggregates/store";
 import { type HimawariState, type IrradianceDay, irradianceKey, STATE_KEY, writeJson } from "../../src/himawari/store";
 import worker from "../../src/index";
+import { CRONS } from "../../src/schedule";
 import { FORECAST_MODELS, SKY_FACTORS } from "../../src/production/blend";
 import { ROOFTOP, round } from "../../src/production/estimate";
 import type { HttpRequest } from "../../src/production/dashboard";
@@ -74,6 +75,8 @@ function mockOpenMeteo({ era5Until = "2026-10-21", satelliteUntil = Infinity } =
 		}
 		const hourly = url.hostname === ARCHIVE;
 		if (!hourly && url.hostname !== FORECAST) return new Response("Not found", { status: 404 });
+		// When the forecast models last ran: before any forecast here.
+		if (url.pathname.startsWith("/data/")) return Response.json({ last_run_availability_time: 0, update_interval_seconds: 6 * 3600 });
 		const times = nzTimes(from, to, hourly ? 3600 : 900);
 		const value = (time: number, sunny: number, dark: number, lat: string, long: string) =>
 			hourly && nzDate(new Date(time * 1000)) > era5Until ? null : nearIslington(lat, long) ? sunny : dark;
@@ -100,8 +103,11 @@ function byModel(series: Record<string, unknown>, url: URL) {
 	};
 }
 
+// Calls to an Open-Meteo API, leaving out asking when the models last ran.
 function callsTo(fetch: ReturnType<typeof mockOpenMeteo>, hostname: string) {
-	return fetch.mock.calls.map(([input]) => new URL(String(input))).filter((url) => url.hostname === hostname);
+	return fetch.mock.calls
+		.map(([input]) => new URL(String(input)))
+		.filter((url) => url.hostname === hostname && !url.pathname.startsWith("/data/"));
 }
 
 async function stored<T = any>(key: string): Promise<T | undefined> {
@@ -219,19 +225,19 @@ describe("runWeatherArchiveJob", () => {
 		expect(callsTo(fetch, ARCHIVE)).toHaveLength(4);
 	});
 
-	it("leaves out days ERA5 doesn't have yet, and asks for them again a week later", async () => {
+	it("leaves out days ERA5 doesn't have yet, and asks for them again a day later", async () => {
 		mockOpenMeteo({ era5Until: "2026-10-18" });
 		expect((await runWeatherArchiveJob(env, new Date())).at(-1)).toBe("2026-10-18");
 		expect(await stored(archivedWeatherKey("2026-10-19"))).toBeUndefined();
 
 		// Not on the next run, which carries on back.
 		expect((await runWeatherArchiveJob(env, new Date())).at(-1)).toBe("2026-10-06");
-		vi.setSystemTime(NOW + 7 * DAY_MS);
+		vi.setSystemTime(NOW + DAY_MS);
 		vi.restoreAllMocks();
-		const fetch = mockOpenMeteo({ era5Until: "2026-10-30" });
+		const fetch = mockOpenMeteo({ era5Until: "2026-10-21" });
 		const archived = await runWeatherArchiveJob(env, new Date());
 		expect(archived).toContain("2026-10-19");
-		expect(callsTo(fetch, ARCHIVE)[0].searchParams.get("end_date")).toBe("2026-10-27");
+		expect(callsTo(fetch, ARCHIVE)[0].searchParams.get("end_date")).toBe("2026-10-21");
 	});
 
 	it("fails without storing anything when the archive sends no weather at all", async () => {
@@ -240,7 +246,7 @@ describe("runWeatherArchiveJob", () => {
 		expect(await days()).toEqual([]);
 	});
 
-	it("keeps the production job's forecast for a day the satellite stopped partway through, and asks again a week later", async () => {
+	it("keeps the production job's forecast for a day the satellite stopped partway through, and asks again a day later", async () => {
 		mockOpenMeteo({ satelliteUntil: Date.parse("2026-10-20T12:00:00+13:00") });
 		// The production job finishes the 20th just after midnight, with
 		// readings for its morning only, so the day's weather never becomes final.
@@ -258,14 +264,15 @@ describe("runWeatherArchiveJob", () => {
 		const unavailable = Object.fromEntries((await days()).map((day: any) => [day.nz_date, day.weather_unavailable_at]));
 		expect([unavailable["2026-10-19"], unavailable["2026-10-20"]]).toEqual([null, "2026-10-26T01:00:00.000Z"]);
 
-		// Not again within the week, once everything else is fetched.
+		// Not again within the day, once everything else is fetched.
 		await archiveAll();
+		vi.setSystemTime(NOW + 60 * 60 * 1000);
 		expect(await runWeatherArchiveJob(env, new Date())).toEqual([]);
 
-		// A week later the satellite has caught up: new days come first, then the 20th.
-		vi.setSystemTime(NOW + 7 * DAY_MS);
+		// A day later the satellite has caught up: new days come first, then the 20th.
+		vi.setSystemTime(NOW + DAY_MS);
 		vi.restoreAllMocks();
-		mockOpenMeteo({ era5Until: "2026-10-30" });
+		mockOpenMeteo({ era5Until: "2026-10-21" });
 		expect((await runWeatherArchiveJob(env, new Date()))[0]).toBe("2026-10-21");
 		expect(await runWeatherArchiveJob(env, new Date())).toEqual(["2026-10-20"]);
 		const filled = await stored(archivedWeatherKey("2026-10-20"));
@@ -569,7 +576,7 @@ describe("runAggregateJob", () => {
 	it("runs five minutes after the production job from its cron trigger", async () => {
 		mockOpenMeteo();
 		await runProductionJob(env, new Date());
-		const controller = createScheduledController({ cron: "5,15,25,35,45,55 * * * *", scheduledTime: NOW + 5 * 60 * 1000 });
+		const controller = createScheduledController({ cron: CRONS.aggregate, scheduledTime: NOW + 5 * 60 * 1000 });
 		await worker.scheduled(controller, env, createExecutionContext());
 		expect(await stored(tenMinuteKey("2026-10-25"))).toMatchObject({ time: "2026-10-26T01:05:00.000Z" });
 	});

@@ -22,23 +22,38 @@ const OPEN_METEO_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive";
 // ERA5's 0.25° grid, hourly. It's about five days behind.
 export const ARCHIVE_MODEL = "era5_seamless";
 // Every location (and satellite pixel) counts against Open-Meteo's 10,000
-// free calls a day. The forecast for all GXPs is refreshed at most every three
-// hours (125 × 8 calls). On a day with no readings from Himawari's scans,
-// Open-Meteo's satellite stands in: its ~320 pixels at most every half hour
-// from 10am to 4pm, when most of the day's sunlight falls, and hourly
-// otherwise while the sun's up (about 320 × 25 on December's long days), so
-// even then a day of the production job stays under 9,000, leaving the
-// weather archive job its ~900. Himawari readings usually reach Open-Meteo half an hour after
-// they're taken, but some days hours after (or not at all, when it's down),
-// so the pixels are only fetched once one of them has newer readings than
-// are cached, or any at all (see hasNewerReadings). A day that's over doesn't change, so its
-// weather is kept for good, unless a GXP's points have moved since (see
-// gxpWeatherPoints).
+// free calls a day. The forecast models each run every six hours, so the
+// forecast for all GXPs is fetched again once any of them has a run newer than
+// the cached forecast (see modelRuns): about 12 times a day, 125 calls each,
+// within 20 minutes of the run being ready rather than up to three hours.
+// Open-Meteo's only asked when the models ran once one's next run is due, and
+// if it can't say, the forecast's fetched again after three hours. On a day
+// with no readings from Himawari's scans, Open-Meteo's satellite stands in:
+// its ~320 pixels at most every half hour from 10am to 4pm, when most of the
+// day's sunlight falls, and hourly otherwise while the sun's up (about 320 ×
+// 25 on December's long days), so even then a day of the production job stays
+// under 9,500, leaving the weather archive job its ~900. Himawari readings
+// usually reach Open-Meteo half an hour after they're taken, but some days
+// hours after (or not at all, when it's down), so the pixels are only fetched
+// once one of them has newer readings than are cached, or any at all (see
+// hasNewerReadings). A day that's over doesn't change, so its weather is kept
+// for good, unless a GXP's points have moved since (see gxpWeatherPoints).
 const MAX_FORECAST_AGE_MS = 3 * 60 * 60 * 1000;
 const MAX_SATELLITE_AGE_MS = 60 * 60 * 1000;
 const MIDDAY_SATELLITE_AGE_MS = 30 * 60 * 1000;
 // NZ hours, 10am up to 4pm.
 const MIDDAY = { from: 10, to: 16 };
+// Where Open-Meteo says when each forecast model's latest run became
+// available (https://open-meteo.com/en/docs/model-updates), by the name it's
+// asked for by. best_match is ECMWF's 9 km IFS in New Zealand. A run's only
+// fetched this long after it's available, as Open-Meteo suggests, since its
+// servers can take that long to all have it.
+const MODEL_RUN_SETTLE_MS = 10 * 60 * 1000;
+const MODEL_RUNS: Record<keyof typeof FORECAST_MODELS, string> = {
+	best_match: "ecmwf_ifs",
+	ecmwf_aifs025_single: "ecmwf_aifs025_single",
+	icon_global: "dwd_icon",
+};
 // Keeps request URLs to a sensible length.
 const LOCATIONS_PER_REQUEST = 100;
 // Bumped when what's cached changes shape, so older copies are fetched again.
@@ -93,7 +108,12 @@ type TakenAt = Record<string, string>;
 
 // Open-Meteo's 15-minute forecast, as cached, or for days long past ERA5's
 // hourly reanalysis (`model`).
-export type Forecast = Omit<DayWeather, "observedUntil"> & { format: number; points: TakenAt };
+export type Forecast = Omit<DayWeather, "observedUntil"> & {
+	format: number;
+	points: TakenAt;
+	// The forecast models' runs when it was fetched (see modelRuns).
+	modelRuns?: ModelRuns;
+};
 
 // Each location's satellite irradiance, averaged over its pixels, every 10 minutes.
 export interface SatelliteDay {
@@ -296,16 +316,24 @@ async function getForecast(
 		.bind(date)
 		.first<string>("forecast");
 	const previous = current<Forecast>(cached);
+	let runs: ModelRuns | null | undefined;
 	if (previous && takenAt(previous.points, locations, forecastPoint)) {
-		const fetchedAt = new Date(previous.fetchedAt);
+		const fetchedAt = Date.parse(previous.fetchedAt);
 		// A forecast fetched after its day was over is final.
-		const fresh = nzDate(fetchedAt) > date || now.getTime() - fetchedAt.getTime() < MAX_FORECAST_AGE_MS;
-		if (fresh) return previous;
+		if (nzDate(new Date(fetchedAt)) > date) return previous;
+		if (now.getTime() - fetchedAt < MAX_FORECAST_AGE_MS) {
+			// Open-Meteo's only asked once a model's next run is due.
+			if (previous.modelRuns && now.getTime() < previous.modelRuns.next) return previous;
+			runs = await modelRuns();
+			if (!runs || !newRunSince(runs, fetchedAt, now)) return previous;
+		}
 	}
 
 	let forecast: Forecast;
 	try {
+		runs ??= await modelRuns();
 		forecast = await fetchForecast(locations, date, now);
+		if (runs) forecast.modelRuns = runs;
 	} catch (error) {
 		// Open-Meteo no longer has a day whose GXP points have moved since it
 		// was cached: their weather from where they used to be beats none.
@@ -385,6 +413,47 @@ async function getSatellite(
 		// Even from pixels a GXP has since moved from, as long as it has them all.
 		return previous && hasEvery(previous.locations, locations) ? previous : null;
 	}
+}
+
+// When the forecast models' newest run became available, and when the next
+// is due (the soonest any model's is: its last available time plus its six
+// hours), epoch ms, as Open-Meteo says.
+export interface ModelRuns {
+	newest: number;
+	next: number;
+}
+
+// The forecast models' runs, or null if Open-Meteo can't say for every model.
+async function modelRuns(): Promise<ModelRuns | null> {
+	try {
+		const runs = await Promise.all(
+			Object.values(MODEL_RUNS).map(async (model) => {
+				const res = await fetch(`https://api.open-meteo.com/data/${model}/static/meta.json`);
+				if (!res.ok) throw new Error(`Open-Meteo has no runs for ${model} (${res.status})`);
+				const meta = await res.json<{ last_run_availability_time?: number; update_interval_seconds?: number }>();
+				const { last_run_availability_time: available, update_interval_seconds: interval } = meta;
+				if (typeof available !== "number" || typeof interval !== "number") {
+					throw new Error(`Open-Meteo didn't say when ${model} runs`);
+				}
+				return { available: available * 1000, next: (available + interval) * 1000 };
+			}),
+		);
+		return {
+			newest: Math.max(...runs.map((run) => run.available)),
+			next: Math.min(...runs.map((run) => run.next)),
+		};
+	} catch (error) {
+		console.warn(`Couldn't tell when the forecast models run: ${(error as Error).message}`);
+		return null;
+	}
+}
+
+// Whether a model has a run that a forecast fetched then won't have had and
+// one fetched now will: Open-Meteo's servers can take up to MODEL_RUN_SETTLE_MS
+// after a run's available to all have it.
+function newRunSince({ newest }: ModelRuns, fetchedAt: number, now: Date): boolean {
+	const settled = newest + MODEL_RUN_SETTLE_MS;
+	return settled > fetchedAt && settled <= now.getTime();
 }
 
 async function fetchForecast(locations: WeatherLocation[], date: string, now: Date): Promise<Forecast> {

@@ -21,10 +21,11 @@ const ARCHIVE_LAG_DAYS = 6;
 const DAYS_PER_FETCH = 14;
 // A day the archive couldn't give (a gap in ERA5) is asked for again after
 // this long, rather than every run.
-const RETRY_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+const RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
 // A day the satellite's readings have gaps in (an outage, like Open-Meteo's
 // from 20 November 2026) is asked for again as often, once there's nothing
-// else to fetch, while it's at most this old, in case they're filled in.
+// else to fetch, while it's at most this old, in case they're filled in:
+// from Himawari's scans, once the job's read back to it, or by Open-Meteo.
 // For days this recent, no satellite readings at all is taken for an outage;
 // for older ones, which the satellite has always had, it's taken for a glitch
 // and the run fails, to try again on the next.
