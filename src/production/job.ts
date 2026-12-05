@@ -88,9 +88,10 @@ export async function estimateDay(db: D1Database, bucket: R2Bucket, date: string
 		.all<{ gxp: string; farmMw: number }>();
 	const capacity = gxpCapacities(months, new Map(farms.map((farm) => [farm.gxp, farm.farmMw])), date);
 
-	const weather = await getWeather(db, bucket, capacity.gxps.map(weatherLocation), date, now);
+	const { weather, forecastOnly } = await getWeather(db, bucket, capacity.gxps.map(weatherLocation), date, now);
 	const ranui = ranuiFarm(date, await ranuiReadingsOn(db, date));
-	return productionEstimate(date, capacity, weather, date === nzDate(now) ? now : null, now, ranui ? [ranui] : []);
+	const at = date === nzDate(now) ? now : null;
+	return productionEstimate(date, capacity, weather, at, now, ranui ? [ranui] : [], forecastOnly);
 }
 
 // A month-end snapshot of a GXP's capacity, and where the GXP is.
@@ -144,7 +145,11 @@ export function weatherLocation({ gxp, lat, long, distributedMw }: GxpCapacities
 
 // The estimate as stored and served: each GXP's output through the day, and
 // at `at` if given (today's, as at now), with the readings of any metered
-// farms in place of modelling them.
+// farms in place of modelling them. Given `forecastOnly`, the day's weather
+// without the satellite, it also has the output from that, to compare with
+// the satellite's over what has already happened: only the production job's
+// estimates have it, so the aggregate job's, and the model's fingerprint,
+// are as they were.
 export function productionEstimate(
 	date: string,
 	{ capacityMonthEnd, gxps }: GxpCapacities,
@@ -152,14 +157,15 @@ export function productionEstimate(
 	at: Date | null,
 	now: Date,
 	meteredFarms: MeteredFarm[] = [],
+	forecastOnly?: DayWeather,
 ) {
-	const estimates = estimateProduction(
-		gxps.map(({ gxp, name, distributedMw, farmMw }) => ({ gxp, name, distributedMw, farmMw })),
-		weather,
-		at,
-		meteredFarms,
-	);
+	const capacities = gxps.map(({ gxp, name, distributedMw, farmMw }) => ({ gxp, name, distributedMw, farmMw }));
+	const estimates = estimateProduction(capacities, weather, at, meteredFarms);
+	// Only the sunlight differs: Rānui's readings are used in both.
+	const forecastProfiles =
+		forecastOnly && estimateProduction(capacities, forecastOnly, null, meteredFarms).map((estimate) => estimate.profileMw);
 	const sum = (values: number[]) => round(values.reduce((total, value) => total + value, 0));
+	const sumProfiles = (profiles: number[][]) => weather.times.map((_, index) => sum(profiles.map((profile) => profile[index])));
 	const temperatures = weather.model === ARCHIVE_MODEL ? ", with temperatures from Copernicus ERA5" : "";
 
 	return {
@@ -183,9 +189,14 @@ export function productionEstimate(
 			distributedMw: sum(estimates.map((estimate) => estimate.distributedMw)),
 			farmMw: sum(estimates.map((estimate) => estimate.farmMw)),
 			productionMw: at ? sum(estimates.map((estimate) => estimate.productionMw ?? 0)) : null,
-			profileMw: weather.times.map((_, index) => sum(estimates.map((estimate) => estimate.profileMw[index]))),
+			profileMw: sumProfiles(estimates.map((estimate) => estimate.profileMw)),
+			...(forecastProfiles && { forecastProfileMw: sumProfiles(forecastProfiles) }),
 		},
-		gxps: estimates.map((estimate, i) => ({ ...estimate, growthMwPerMonth: gxps[i].growthMwPerMonth })),
+		gxps: estimates.map((estimate, i) => ({
+			...estimate,
+			...(forecastProfiles && { forecastProfileMw: forecastProfiles[i] }),
+			growthMwPerMonth: gxps[i].growthMwPerMonth,
+		})),
 	};
 }
 
