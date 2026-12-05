@@ -47,8 +47,11 @@ function mockBucket(scene: (scan: number) => Uint8Array | number = () => CLEAR) 
 	});
 }
 
+// The scans read, leaving out checks for whether one has landed.
 const scansFetched = (fetch: ReturnType<typeof mockBucket>) =>
-	fetch.mock.calls.map(([input]) => String(input).match(/_(\d{4})_B02/)![1]);
+	fetch.mock.calls
+		.filter(([, init]) => init?.method !== "HEAD")
+		.map(([input]) => String(input).match(/_(\d{4})_B02/)![1]);
 
 const run = (now: number, options: { start?: number; maxScans?: number } = {}) =>
 	readHimawariScans(env, new Date(now), options);
@@ -189,16 +192,34 @@ describe("readHimawariScans", () => {
 	});
 
 	it("waits for a new scan that isn't there yet, and passes over an older one", async () => {
-		const fetch = mockBucket((scan) => (scan === SCAN || scan === SCAN - 2 * 60 * MINUTE ? 404 : CLEAR));
+		// Nothing's landed since 23:50, and 00:00 and 22:00 never will.
+		let landedUntil = SCAN - SCAN_MS;
+		const fetch = mockBucket((scan) => (scan > landedUntil || scan === SCAN || scan === SCAN - 2 * 60 * MINUTE ? 404 : CLEAR));
 		await run(SCAN + 20 * MINUTE, { start: SCAN - 2 * 60 * MINUTE });
 		expect(scansFetched(fetch)[0]).toBe("0000");
 		expect(scansFetched(fetch).at(-1)).toBe("2200");
 		expect(await state()).toMatchObject({ live: SCAN - SCAN_MS, pending: [] });
-		fetch.mockClear();
+
 		// After an hour it's missing, and the newest three come first.
+		landedUntil = Infinity;
+		fetch.mockClear();
 		await run(SCAN + 70 * MINUTE);
 		expect(scansFetched(fetch)).toEqual(["0030", "0040", "0050", "0020", "0010", "0000"]);
 		expect(await state()).toMatchObject({ live: SCAN + 5 * SCAN_MS, pending: [] });
+	});
+
+	it("passes over a scan JMA skipped as soon as the next one has landed", async () => {
+		let landedUntil = SCAN - SCAN_MS;
+		const fetch = mockBucket((scan) => (scan > landedUntil || scan === SCAN ? 404 : CLEAR));
+		await run(SCAN + 20 * MINUTE, { start: SCAN - 30 * MINUTE });
+		expect(await state()).toMatchObject({ live: SCAN - SCAN_MS });
+
+		// 00:10's landed, so 00:00 isn't coming: no waiting out the hour.
+		landedUntil = SCAN + SCAN_MS;
+		fetch.mockClear();
+		await run(SCAN + 30 * MINUTE);
+		expect(scansFetched(fetch)).toEqual(["0000", "0010"]);
+		expect(await state()).toMatchObject({ live: SCAN + SCAN_MS });
 	});
 
 	it("tries a scan that fails three times, then passes it over", async () => {

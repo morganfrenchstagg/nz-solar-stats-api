@@ -55,8 +55,11 @@ const SEGMENT_BYTES = 24_201_523;
 // 20 November 2026, so the backgrounds are ready for it.
 export const HIMAWARI_START = Date.parse("2026-11-05T17:00:00Z");
 const DAY_MS = 24 * 60 * 60 * 1000;
-// When a scan's segment 9 should be there, and when one that isn't (JMA
-// skips two scans a day for housekeeping) is taken as missing.
+// When a scan's segment 9 should be there, and when one that isn't is taken
+// as missing. JMA skips two scans a day for housekeeping, at 02:40 and 14:40
+// UTC (3:40pm and 3:40am in NZ in summer), and the odd other one, so a scan
+// whose next one has landed is taken as missing straight away, rather than
+// holding up the newest readings for the hour.
 const AVAILABLE_AFTER_MS = 14 * 60 * 1000;
 const MISSING_AFTER_MS = 60 * 60 * 1000;
 const MAX_ATTEMPTS = 3;
@@ -153,6 +156,15 @@ export function scanUrl(scan: number): string {
 	const iso = new Date(scan).toISOString();
 	const [date, time] = [iso.slice(0, 10).replaceAll("-", ""), iso.slice(11, 16).replace(":", "")];
 	return `${BUCKET_URL}/${date.slice(0, 4)}/${date.slice(4, 6)}/${date.slice(6)}/${time}/HS_H09_${date}_${time}_B02_FLDK_R10_S0910.DAT.bz2`;
+}
+
+// Whether a scan's segment 9 is in the bucket.
+async function landed(scan: number): Promise<boolean> {
+	try {
+		return (await fetch(scanUrl(scan), { method: "HEAD" })).ok;
+	} catch {
+		return false;
+	}
 }
 
 function isDaylight(scan: number): boolean {
@@ -328,7 +340,8 @@ class Run {
 		if (res.status === 404 || res.status === 403) {
 			// S3 says 403 for a missing key when listing isn't allowed.
 			await res.body?.cancel();
-			return this.now.getTime() - scan < MISSING_AFTER_MS ? "wait" : "missing";
+			if (this.now.getTime() - scan >= MISSING_AFTER_MS || (await landed(scan + SCAN_MS))) return "missing";
+			return "wait";
 		}
 		if (!res.ok) {
 			await res.body?.cancel();
