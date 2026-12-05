@@ -1,0 +1,46 @@
+import { describe, expect, it } from "vitest";
+import { parseSegment } from "../../src/himawari/hsd";
+import { CLOUD_HEIGHT_KM, cloudShift, viewGeometry } from "../../src/himawari/parallax";
+import { buildSegment, countFor } from "./segment";
+
+const segment = parseSegment(buildSegment(countFor(0.3), Date.parse("2026-12-02T00:08:00Z")));
+const CHRISTCHURCH = { lat: -43.53, long: 172.63 };
+
+describe("viewGeometry", () => {
+	it("has the satellite seeing New Zealand steeply from the north-west", () => {
+		const { zenithDeg, towards } = viewGeometry(CHRISTCHURCH.lat, CHRISTCHURCH.long, 140.7);
+		expect(zenithDeg).toBeGreaterThan(55);
+		expect(zenithDeg).toBeLessThan(62);
+		expect(towards[0]).toBeLessThan(0);
+		expect(towards[1]).toBeGreaterThan(0);
+	});
+});
+
+describe("cloudShift", () => {
+	// 1am and 7:30am in Christchurch.
+	const night = Date.parse("2026-11-30T12:00:00Z");
+	const morning = Date.parse("2026-11-30T18:30:00Z");
+
+	it("leaves the box where it is for cloud at the ground", () => {
+		expect(cloudShift(segment, CHRISTCHURCH.lat, CHRISTCHURCH.long, morning, 0)).toEqual([0, 0]);
+	});
+
+	it("moves it away from the satellite, south and east", () => {
+		const [lines, columns] = cloudShift(segment, CHRISTCHURCH.lat, CHRISTCHURCH.long, night, 4);
+		expect(lines).toBeGreaterThan(0);
+		expect(columns).toBeGreaterThan(0);
+	});
+
+	it("moves it towards the sun too, where the cloud shading the ground is", () => {
+		const [, nightColumns] = cloudShift(segment, CHRISTCHURCH.lat, CHRISTCHURCH.long, night, 4);
+		const [, morningColumns] = cloudShift(segment, CHRISTCHURCH.lat, CHRISTCHURCH.long, morning, 4);
+		expect(morningColumns).toBeGreaterThan(nightColumns + 3);
+	});
+
+	it("takes clouds as 1.5 km up unless told otherwise", () => {
+		expect(CLOUD_HEIGHT_KM).toBe(1.5);
+		expect(cloudShift(segment, CHRISTCHURCH.lat, CHRISTCHURCH.long, night)).toEqual(
+			cloudShift(segment, CHRISTCHURCH.lat, CHRISTCHURCH.long, night, 1.5),
+		);
+	});
+});

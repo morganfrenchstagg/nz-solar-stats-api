@@ -7,16 +7,21 @@
 // minutes after it starts, against the half hour or more Open-Meteo's copy of
 // JAXA's irradiance took.
 //
+// Each pixel's box is read where the cloud shading it would be seen (see
+// parallax.ts), rather than straight down.
+//
 // Each run reads the newest scans first, so today's readings stay current,
 // then works back through those it hasn't read yet, newest first. A pixel's
 // background is its readings over the fortnight nearest the scan that's been
 // read: the one before it, once the job is up to date, or the one after it,
 // going back. Rows worked out before enough of either had been read are
-// worked out again once it has.
+// worked out again once it has. When the way readings are worked out changes
+// (RETRIEVAL_VERSION), every scan read so far is read again, newest first.
 import { gxpWeatherPoints } from "../production/locations";
 import { himawariPixels, nzDate } from "../production/weather";
 import { bunzip2 } from "./bzip2";
 import { albedo, lineColumn, observedAt, parseSegment, pixelsInBox, type Segment } from "./hsd";
+import { cloudShift, type View, viewGeometry } from "./parallax";
 import {
 	background,
 	BACKGROUND_DAYS,
@@ -40,6 +45,7 @@ import {
 	pixelKey,
 	readJson,
 	REFLECTANCE_SCALE,
+	RETRIEVAL_VERSION,
 	SCAN_MS,
 	type SlotHistory,
 	STATE_KEY,
@@ -125,7 +131,19 @@ export async function readHimawariScans(
 	if (!state) {
 		if (latest < start) return summary(null, 0, 0);
 		const behind = latest - SCAN_MS;
-		state = { start, live: behind, pending: behind >= start ? [[start, behind]] : [], failures: {}, incomplete: [] };
+		state = {
+			start,
+			live: behind,
+			pending: behind >= start ? [[start, behind]] : [],
+			failures: {},
+			incomplete: [],
+			retrieval: RETRIEVAL_VERSION,
+		};
+	} else if ((state.retrieval ?? 1) !== RETRIEVAL_VERSION) {
+		// Read the way it's read now, every scan's readings, and the history
+		// their backgrounds come from, would change.
+		state.pending = state.live >= state.start ? [[state.start, state.live]] : [];
+		state.retrieval = RETRIEVAL_VERSION;
 	}
 	const gxps = await gxpPixels(env.DB);
 	// Before the capacity job has listed the GXPs there's nothing to read for.
@@ -206,7 +224,7 @@ class Run {
 	private readonly days = new Map<string, IrradianceDay>();
 	private readonly dirtySlots = new Set<string>();
 	private readonly dirtyDays = new Set<string>();
-	private boxes: { projection: string; pixels: number[][] } | null = null;
+	private boxes: { projection: string; pixels: number[][]; views: View[] } | null = null;
 	private readonly scratch = new Float64Array((2 * POOLED_SCANS + 1) * BACKGROUND_DAYS);
 
 	constructor(bucket: R2Bucket, state: HimawariState, now: Date, gxps: GxpPixels[]) {
@@ -274,6 +292,11 @@ class Run {
 			let short = false;
 			for (let row = 0; row < day.times.length; row++) {
 				if (day.history[row] >= BACKGROUND_DAYS) continue;
+				// A row whose scan is to be read again is worked out when it is.
+				if (!dealtWith(state, day.times[row] - LABEL_DELAY_MS)) {
+					short = true;
+					continue;
+				}
 				const days = this.backgroundDays(day.times[row] - LABEL_DELAY_MS).length;
 				const due =
 					(day.history[row] < MIN_BACKGROUND_DAYS && days >= MIN_BACKGROUND_DAYS) || days >= BACKGROUND_DAYS;
@@ -360,15 +383,21 @@ class Run {
 	}
 
 	// Keeps a scan's reflectance at every pixel, and works out its sunlight.
+	// Each pixel's box is read where the cloud shading it would be seen, and
+	// kept as read, so its background is of the ground there too.
 	private async addScan(scan: number, segment: Segment): Promise<void> {
-		const boxes = this.boxesFor(segment);
+		const { pixels: boxes, views } = this.boxesFor(segment);
 		const observed = observedAt(segment, lineColumn(segment, NZ_MIDDLE.lat, NZ_MIDDLE.long).line);
 		const row = new Int16Array(this.registryLength).fill(NO_READING);
 		this.points.forEach((point, i) => {
+			const [lines, columns] = cloudShift(segment, point.lat, point.long, observed, undefined, views[i]);
 			let total = 0;
 			let count = 0;
 			for (const position of boxes[i]) {
-				const value = albedo(segment, Math.floor(position / segment.columns), position % segment.columns);
+				const line = Math.floor(position / segment.columns) + lines;
+				const column = (position % segment.columns) + columns;
+				if (line < 0 || line >= segment.lines || column < 0 || column >= segment.columns) continue;
+				const value = albedo(segment, line, column);
 				if (value === null) continue;
 				total += value;
 				count++;
@@ -470,7 +499,7 @@ class Run {
 		return days;
 	}
 
-	private boxesFor(segment: Segment): number[][] {
+	private boxesFor(segment: Segment): { pixels: number[][]; views: View[] } {
 		const projection = [
 			segment.subLongitude,
 			segment.columnFactor,
@@ -484,9 +513,10 @@ class Run {
 			this.boxes = {
 				projection,
 				pixels: this.points.map((point) => pixelsInBox(segment, point.lat, point.long, BOX_HALF_DEGREES)),
+				views: this.points.map((point) => viewGeometry(point.lat, point.long, segment.subLongitude)),
 			};
 		}
-		return this.boxes.pixels;
+		return this.boxes;
 	}
 
 	private async slot(time: string): Promise<SlotHistory> {

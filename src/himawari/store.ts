@@ -20,7 +20,14 @@ export interface HimawariState {
 	// NZ dates with readings worked out on less than a fortnight's background,
 	// to be worked out again as the rest of it is read.
 	incomplete: string[];
+	// How scans have been read (RETRIEVAL_VERSION); 1 if missing.
+	retrieval?: number;
 }
+
+// How scans are read: 1 read each pixel's box straight down, 2 where the
+// cloud shading it would be seen (see parallax.ts). Changing it reads every
+// scan again.
+export const RETRIEVAL_VERSION = 2;
 export const STATE_KEY = "himawari/state.json";
 
 // Whether a scan has been dealt with.
