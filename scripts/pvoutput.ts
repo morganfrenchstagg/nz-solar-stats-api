@@ -3,6 +3,7 @@
 // Every request needs an API key and the caller's own system id. Reading
 // another system's data (sid1) needs Donation mode on the caller's account.
 // Free keys get 60 requests an hour, Donation mode 300.
+import { nzInstant } from "./shared.ts";
 
 const SERVICE_URL = "https://pvoutput.org/service/r2";
 // Get Output returns at most 50 days per request (150 in Donation mode).
@@ -220,6 +221,67 @@ export function parseStatus(body: string): Status[] {
 				averageW: number(average),
 			};
 		});
+}
+
+// How a system's clock reads: NZ time, with daylight saving, or NZST or
+// NZDT all year. Statuses are stamped with the system's own clock, and some
+// NZ systems never change theirs.
+export type Clock = "NZ" | "NZST" | "NZDT";
+export const CLOCKS: Clock[] = ["NZ", "NZST", "NZDT"];
+
+export interface Interval {
+	start: number; // epoch ms
+	end: number;
+	watts: number;
+}
+
+// The intervals statuses average over, oldest first, in UTC: each ends at
+// its status's time on `clock`, and starts at the status before or
+// `intervalMin` earlier, whichever's later. Statuses without an average use
+// their instant's power.
+export function statusIntervals(statuses: Status[], clock: Clock, intervalMin = 5): Interval[] {
+	const offsets = new Map<string, number>();
+	const offsetMs = (date: string) => {
+		if (clock !== "NZ") return (clock === "NZST" ? 12 : 13) * 3_600_000;
+		// Solar output is all after the 2–3 am change, so midday's offset holds.
+		let offset = offsets.get(date);
+		if (offset === undefined) {
+			offset = Date.parse(`${date}T12:00:00Z`) - nzInstant(`${date}T12:00:00`);
+			offsets.set(date, offset);
+		}
+		return offset;
+	};
+	const intervals: Interval[] = [];
+	for (const status of statuses) {
+		const watts = status.averageW ?? status.powerW;
+		if (watts === null || !/^\d{2}:\d{2}$/.test(status.time)) continue;
+		const end = Date.parse(`${status.date}T${status.time}:00Z`) - offsetMs(status.date);
+		const before = intervals.at(-1)?.end ?? -Infinity;
+		if (end <= before) continue;
+		intervals.push({ start: Math.max(before, end - intervalMin * 60_000), end, watts });
+	}
+	return intervals;
+}
+
+// Average output from `from` to `to` (epoch ms), or null if the intervals
+// cover less than `minShare` of it.
+export function averageWatts(intervals: Interval[], from: number, to: number, minShare = 0.8): number | null {
+	let low = 0;
+	let high = intervals.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if (intervals[middle].end <= from) low = middle + 1;
+		else high = middle;
+	}
+	let energy = 0;
+	let covered = 0;
+	for (let i = low; i < intervals.length && intervals[i].start < to; i++) {
+		const overlap = Math.min(intervals[i].end, to) - Math.max(intervals[i].start, from);
+		if (overlap <= 0) continue;
+		energy += intervals[i].watts * overlap;
+		covered += overlap;
+	}
+	return covered >= minShare * (to - from) ? energy / covered : null;
 }
 
 // 0 to n − 1 in an order whose every prefix is spread evenly across them

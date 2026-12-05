@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseOutputs, parseSearch, parseStatus, parseSystem, PvOutput, PvOutputError, spreadOrder } from "../../scripts/pvoutput.ts";
+import {
+	averageWatts,
+	parseOutputs,
+	parseSearch,
+	parseStatus,
+	parseSystem,
+	PvOutput,
+	PvOutputError,
+	spreadOrder,
+	statusIntervals,
+} from "../../scripts/pvoutput.ts";
 
 // Examples from https://pvoutput.org/help/api_specification.html
 describe("parseSearch", () => {
@@ -66,6 +76,53 @@ describe("parseStatus", () => {
 			{ date: "2020-02-28", time: "10:30", energyWh: 239, powerW: 710, averageW: 708 },
 			{ date: "2020-02-28", time: "10:35", energyWh: null, powerW: 0, averageW: null },
 		]);
+	});
+});
+
+describe("statusIntervals", () => {
+	const status = (date: string, time: string, averageW: number | null, powerW: number | null = null) => ({ date, time, energyWh: null, powerW, averageW });
+
+	it("reads NZ clocks with daylight saving, and fixed ones without", () => {
+		// 10:00 NZDT is 21:00 UTC the day before; 10:00 NZST is 22:00.
+		const summer = [status("2026-01-15", "10:00", 500)];
+		expect(statusIntervals(summer, "NZ")[0].end).toBe(Date.parse("2026-01-14T21:00:00Z"));
+		expect(statusIntervals(summer, "NZST")[0].end).toBe(Date.parse("2026-01-14T22:00:00Z"));
+		const winter = [status("2026-07-15", "10:00", 500)];
+		expect(statusIntervals(winter, "NZ")[0].end).toBe(Date.parse("2026-07-14T22:00:00Z"));
+		expect(statusIntervals(winter, "NZDT")[0].end).toBe(Date.parse("2026-07-14T21:00:00Z"));
+	});
+
+	it("starts each interval at the status before, or the interval earlier after a gap", () => {
+		const intervals = statusIntervals(
+			[status("2026-07-15", "10:00", 100), status("2026-07-15", "10:05", null, 200), status("2026-07-15", "10:30", 300), status("2026-07-15", "10:40", null)],
+			"NZST",
+		);
+		const at = (time: string) => Date.parse(`2026-07-14T${time}:00Z`);
+		expect(intervals).toEqual([
+			{ start: at("21:55"), end: at("22:00"), watts: 100 },
+			{ start: at("22:00"), end: at("22:05"), watts: 200 },
+			{ start: at("22:25"), end: at("22:30"), watts: 300 },
+		]);
+	});
+});
+
+describe("averageWatts", () => {
+	const minutes = (m: number) => m * 60_000;
+	const intervals = [
+		{ start: minutes(0), end: minutes(5), watts: 100 },
+		{ start: minutes(5), end: minutes(10), watts: 300 },
+		{ start: minutes(20), end: minutes(25), watts: 500 },
+	];
+
+	it("averages over the window, weighted by overlap", () => {
+		expect(averageWatts(intervals, minutes(0), minutes(10))).toBe(200);
+		expect(averageWatts(intervals, minutes(2.5), minutes(10))).toBeCloseTo((100 * 2.5 + 300 * 5) / 7.5);
+	});
+
+	it("is null when too little of the window is covered", () => {
+		expect(averageWatts(intervals, minutes(5), minutes(15))).toBeNull();
+		expect(averageWatts(intervals, minutes(5), minutes(15), 0.5)).toBe(300);
+		expect(averageWatts(intervals, minutes(30), minutes(40))).toBeNull();
 	});
 });
 
