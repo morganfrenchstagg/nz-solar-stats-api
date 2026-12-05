@@ -1,7 +1,8 @@
 // A small Himawari Standard Data segment for tests: Himawari-9's real 1 km
 // projection, cut down to lines 9500–9649 and columns 7700–7899 of the full
-// disk, around Christchurch, with every pixel the same count. Block 9 has
-// the lines scanned from `scannedAt` (epoch ms) over a minute.
+// disk, around Christchurch, with every pixel the same count, or the count
+// `count` gives for its row and column. Block 9 has the lines scanned from
+// `scannedAt` (epoch ms) over a minute.
 
 export const SEGMENT_FIRST_LINE = 9500;
 export const SEGMENT_LINES = 150;
@@ -17,7 +18,7 @@ export function countFor(albedo: number): number {
 	return Math.round((albedo / ALBEDO_FACTOR - CONSTANT) / GAIN);
 }
 
-export function buildSegment(count: number, scannedAt: number): Uint8Array {
+export function buildSegment(count: number | ((row: number, column: number) => number), scannedAt: number): Uint8Array {
 	const blocks: Uint8Array[] = [];
 	const block = (number: number, length: number, fill: (view: DataView) => void) => {
 		const bytes = new Uint8Array(length);
@@ -77,6 +78,12 @@ export function buildSegment(count: number, scannedAt: number): Uint8Array {
 		offset += b.length;
 	}
 	const view = new DataView(bytes.buffer);
-	for (let i = 0; i < SEGMENT_COLUMNS * SEGMENT_LINES; i++) view.setUint16(header + 2 * i, count, true);
+	for (let i = 0; i < SEGMENT_COLUMNS * SEGMENT_LINES; i++) {
+		view.setUint16(header + 2 * i, typeof count === "number" ? count : count(Math.floor(i / SEGMENT_COLUMNS), i % SEGMENT_COLUMNS), true);
+	}
 	return bytes;
 }
+
+// Where the cloud starts in SOUTH_CLOUD_SEGMENT_BZ2: the row after the last
+// that Islington's pixels' boxes take in, read straight down.
+export const SOUTH_CLOUD_FROM_ROW = 75;

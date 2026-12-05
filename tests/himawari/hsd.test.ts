@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { bunzip2 } from "../../src/himawari/bzip2";
 import { albedo, latLong, lineColumn, observedAt, parseSegment, pixelsInBox } from "../../src/himawari/hsd";
-import { CLEAR_SEGMENT_BZ2, fromBase64 } from "./fixtures";
-import { buildSegment, countFor, SEGMENT_COLUMNS, SEGMENT_FIRST_COLUMN, SEGMENT_FIRST_LINE, SEGMENT_LINES } from "./segment";
+import { CLEAR_SEGMENT_BZ2, fromBase64, SOUTH_CLOUD_SEGMENT_BZ2 } from "./fixtures";
+import { buildSegment, countFor, SEGMENT_COLUMNS, SEGMENT_FIRST_COLUMN, SEGMENT_FIRST_LINE, SEGMENT_LINES, SOUTH_CLOUD_FROM_ROW } from "./segment";
 
 const SCANNED_AT = Date.parse("2026-12-02T00:08:00Z");
 const segment = parseSegment(buildSegment(countFor(0.08), SCANNED_AT));
@@ -24,8 +24,11 @@ describe("parseSegment", () => {
 		]);
 	});
 
-	it("is what the bzip2'd fixture holds", () => {
+	it("is what the bzip2'd fixtures hold", () => {
 		expect(bunzip2(fromBase64(CLEAR_SEGMENT_BZ2))).toEqual(buildSegment(countFor(0.08), SCANNED_AT));
+		expect(bunzip2(fromBase64(SOUTH_CLOUD_SEGMENT_BZ2))).toEqual(
+			buildSegment((row) => (row >= SOUTH_CLOUD_FROM_ROW ? countFor(0.6) : countFor(0.08)), SCANNED_AT),
+		);
 	});
 
 	it("rejects a file cut short", () => {

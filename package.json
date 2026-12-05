@@ -19,8 +19,10 @@
 	"scripts": {
 		"backtest": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/backtest.ts",
 		"backtest:dispatch": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/backtest-dispatch.ts",
+		"backtest:himawari": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/backtest-himawari.ts",
 		"backtest:pvoutput": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env scripts/backtest-pvoutput.ts",
 		"cf-typegen": "wrangler types",
+		"himawari-scans": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/himawari-scans.ts",
 		"gxp-locations": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/gxp-locations.ts",
 		"deploy": "wrangler deploy",
 		"dev": "npm run seedLocalDb && wrangler dev",

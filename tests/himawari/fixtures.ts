@@ -79,6 +79,14 @@ export const CLOUDY_SEGMENT_BZ2 =
 	"yDIAMgGnpAA0aaaAaAA1+cb3OvK2szEZIIeQyEcinKvsUUARBrWWjtRyMCANu19S5gUlzE0AASAQQS/FBLhzaMkLD6r2leoSSCAQ" +
 	"QIzlfMQqGihACCxVo4oOTMOp8Tc/M0ywRIpdWW2X0R4SA4n8Coa/Q8eF2XZJ3A7q3ksNb9Bj1HF9UqZX2nBgQ/i7kinChIFmulUI";
 
+// The clear scene, but cloudy (countFor(0.6)) from row SOUTH_CLOUD_FROM_ROW
+// down: just south of every box Islington's pixels read straight down.
+export const SOUTH_CLOUD_SEGMENT_BZ2 =
+	"QlpoOTFBWSZTWbAz/BYAHW3////4SDUXQ9kAwgQwIGVAQBCamA0EAAgQUEJgEEBGCgBoMAC2wMpJhA0DQAAAMmgNDRoYjCDRRMhp" +
+	"oAMQ00yAaaGmmjQDIGmDKggNAMjQNBoBoPRqeoGgABUmWvcmnG4VKZqECDhkia3Gq3kiTsmAZjegh5oERAgCBBNvoziWAdvWIWSl" +
+	"9a5kaABIBBBKNqZas+nMqQh+/qTYJIIBBBKA0mhJ6ekGw8k6v8db4q8M7RU5d4YYw8/FGvAwl4RtKBh/fRFvp81vlzTBofcC2pBJ" +
+	"BAIIJlkZiUos5lJq+OTpFGrI5KJhH8XckU4UJCwM/wWA";
+
 export function fromBase64(text: string): Uint8Array {
 	return Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
 }

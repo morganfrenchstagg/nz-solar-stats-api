@@ -17,6 +17,7 @@ import {
 	pixelKey,
 	readJson,
 	REFLECTANCE_SCALE,
+	RETRIEVAL_VERSION,
 	type SlotHistory,
 	STATE_KEY,
 	writeJson,
@@ -25,7 +26,7 @@ import worker from "../../src/index";
 import { gxpWeatherPoints } from "../../src/production/locations";
 import { himawariPixels, himawariSatellite, type WeatherLocation } from "../../src/production/weather";
 import { CRONS } from "../../src/schedule";
-import { CLEAR_SEGMENT_BZ2, CLOUDY_SEGMENT_BZ2, fromBase64 } from "./fixtures";
+import { CLEAR_SEGMENT_BZ2, CLOUDY_SEGMENT_BZ2, fromBase64, SOUTH_CLOUD_SEGMENT_BZ2 } from "./fixtures";
 
 // The fixtures' scan: 1pm in NZ on 2 December 2026.
 const SCAN = Date.parse("2026-12-02T00:00:00Z");
@@ -33,6 +34,7 @@ const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
 const CLEAR = fromBase64(CLEAR_SEGMENT_BZ2);
 const CLOUDY = fromBase64(CLOUDY_SEGMENT_BZ2);
+const SOUTH_CLOUD = fromBase64(SOUTH_CLOUD_SEGMENT_BZ2);
 const ISLINGTON: WeatherLocation = { id: "ISL", ...gxpWeatherPoints("ISL", { lat: -43.55, long: 172.48 }, 100) };
 const KEYS = ISLINGTON.pixels.map(pixelKey);
 
@@ -101,7 +103,14 @@ async function seedHistory() {
 		}
 	}
 	await Promise.all([...slots].map(([time, slot]) => env.DATASET.put(backgroundKey(time), encodeSlot(slot))));
-	const seeded: HimawariState = { start: SCAN - 20 * DAY, live: SCAN - SCAN_MS, pending: [], failures: {}, incomplete: [] };
+	const seeded: HimawariState = {
+		start: SCAN - 20 * DAY,
+		live: SCAN - SCAN_MS,
+		pending: [],
+		failures: {},
+		incomplete: [],
+		retrieval: RETRIEVAL_VERSION,
+	};
 	await writeJson(env.DATASET, STATE_KEY, seeded);
 }
 
@@ -257,6 +266,28 @@ describe("readHimawariScans", () => {
 		expect(ghi).toEqual([expectedGhi(CLOUDY)]);
 		// Albedo 0.6 lets through about a third of the clear sky's.
 		expect(ghi[0]! / expectedGhi(CLEAR)).toBeLessThan(0.4);
+	});
+
+	it("reads each pixel's box where the cloud shading it would be seen", async () => {
+		await seedHistory();
+		// Cloud just south of every box read straight down, so reading straight
+		// down would see clear sky. Seen from the north-west, cloud over
+		// Islington shows a line south and a column east, so its two southern
+		// pixels see some of it.
+		mockBucket(() => SOUTH_CLOUD);
+		await run(SCAN + 20 * MINUTE);
+		const [ghi] = (await dayOf()).gxps.ISL.ghi;
+		expect(ghi).toBeLessThan(expectedGhi(CLEAR));
+		expect(ghi).toBeGreaterThan(expectedGhi(CLOUDY));
+	});
+
+	it("reads every scan again, newest first, when the way it reads them changes", async () => {
+		const fetch = mockBucket();
+		// As the job left it before it read boxes where the cloud's seen.
+		await writeJson(env.DATASET, STATE_KEY, { start: SCAN - 30 * MINUTE, live: SCAN, pending: [], failures: {}, incomplete: [] });
+		expect(await run(SCAN + 20 * MINUTE, { maxScans: 1000 })).toMatchObject({ read: 4, backlog: null });
+		expect(scansFetched(fetch)).toEqual(["0000", "2350", "2340", "2330"]);
+		expect(await state()).toMatchObject({ live: SCAN, pending: [], retrieval: RETRIEVAL_VERSION });
 	});
 
 	it("works out early readings again once their backgrounds fill in", async () => {

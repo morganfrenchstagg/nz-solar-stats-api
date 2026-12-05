@@ -27,6 +27,9 @@ export interface Segment {
 	observed: [number, number][];
 }
 
+// What finding a latitude and longitude in the full disk takes.
+export type Projection = Pick<Segment, "subLongitude" | "columnFactor" | "lineFactor" | "columnOffset" | "lineOffset">;
+
 const MJD_UNIX_EPOCH = 40587;
 const DAY_MS = 86400 * 1000;
 
@@ -107,7 +110,7 @@ const RADIANS = Math.PI / 180;
 
 // Where a latitude and longitude fall in the full disk: fractional line and
 // column, from 1.
-export function lineColumn(segment: Segment, lat: number, long: number): { line: number; column: number } {
+export function lineColumn(segment: Projection, lat: number, long: number): { line: number; column: number } {
 	const a2 = EQUATOR_KM * EQUATOR_KM;
 	const b2 = POLE_KM * POLE_KM;
 	const geocentric = Math.atan((b2 / a2) * Math.tan(lat * RADIANS));
