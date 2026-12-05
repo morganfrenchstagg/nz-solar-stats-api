@@ -8,17 +8,24 @@
 // The pixels kept are every 1 km pixel within --window (default 15) lines and
 // columns of each dispatched solar farm, and within --margin (default 6) of
 // each 0.05° box the API reads for a GXP, so boxes of other sizes, or moved
-// for parallax, can be read back too: about 117,000 pixels. Scans are kept in
-// --cache (default .cache/himawari, gitignored): pixels.json lists the pixels
-// and the farms, and scans/YYYYMMDD/HHMM.bin each scan's calibration and
-// counts (see scripts/himawari.ts). Scans already kept are skipped, so an
-// interrupted download carries on. A scan is 8–9 MB from the bucket and about
-// 0.4 s to unpack with the system's bunzip2, and kept is about 235 KB: a
-// month of daylight scans is about 25 GB to download (about 9 minutes at the
-// default concurrency on a fast line) and 0.7 GB kept.
+// for parallax, can be read back too: about 117,000 pixels. --sites adds
+// more places kept like the farms, from a JSON list of objects with lat and
+// long (and a systemId or name), such as PVOutput's systems.json (see
+// scripts/pvoutput-status.ts). The pixels are set by the first scan kept,
+// so a cache made without --sites needs a fresh --cache to add them.
+//
+// Scans are kept in --cache (default .cache/himawari, gitignored):
+// pixels.json lists the pixels, the farms and other sites, and
+// scans/YYYYMMDD/HHMM.bin each scan's calibration and counts (see
+// scripts/himawari.ts). Scans already kept are skipped, so an interrupted
+// download carries on. A scan is 8–9 MB from the bucket and about 0.4 s to
+// unpack with the system's bunzip2, and kept is about 235 KB: a month of
+// daylight scans is about 25 GB to download (about 9 minutes at the default
+// concurrency on a fast line) and 0.7 GB kept. The bucket only keeps about
+// a year: on 5 December 2026 its oldest scans were from 26 November 2025.
 //
 // Options: --from and --to (UTC dates), --every <minutes> (default 10),
-// --concurrency <downloads> (default 32).
+// --concurrency <downloads> (default 32), --sites <file>.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -51,8 +58,9 @@ const every = Number(option("every", "10"));
 const concurrency = Number(option("concurrency", "32"));
 const window = Number(option("window", "15"));
 const margin = Number(option("margin", "6"));
+const sitesFile = option("sites", "");
 if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from || every % 10 !== 0) {
-	console.error("Usage: npm run himawari-scans -- --from YYYY-MM-DD [--to YYYY-MM-DD] [--every minutes] [--cache dir] [--concurrency n]");
+	console.error("Usage: npm run himawari-scans -- --from YYYY-MM-DD [--to YYYY-MM-DD] [--every minutes] [--cache dir] [--concurrency n] [--sites file]");
 	process.exit(1);
 }
 
@@ -115,7 +123,12 @@ async function pixelIndex(segment: Segment): Promise<PixelIndex> {
 			}
 		}
 	};
-	for (const site of sites) {
+	const roofs = sitesFile
+		? (JSON.parse(readFileSync(sitesFile, "utf8")) as { systemId?: string; name?: string; lat: number; long: number }[]).map(
+				(site) => ({ name: String(site.systemId ?? site.name), lat: site.lat, long: site.long }),
+			)
+		: [];
+	for (const site of [...sites, ...roofs]) {
 		const { line, column } = lineColumn(segment, site.lat, site.long);
 		const [row, col] = [Math.round(line) - segment.firstLine, Math.round(column) - 1];
 		add(row - window, row + window, col - window, col + window);
@@ -134,6 +147,7 @@ async function pixelIndex(segment: Segment): Promise<PixelIndex> {
 		projection: { columns, lines, firstLine, subLongitude, columnFactor, lineFactor, columnOffset, lineOffset },
 		positions: [...keep].sort((a, b) => a - b),
 		sites,
+		roofs,
 	};
 }
 
@@ -143,6 +157,10 @@ for (let scan = Date.parse(`${from}T00:00:00Z`); scan < Date.parse(`${to}T00:00:
 }
 const indexPath = join(cache, "pixels.json");
 let index: PixelIndex | null = existsSync(indexPath) ? JSON.parse(readFileSync(indexPath, "utf8")) : null;
+if (index && sitesFile && !index.roofs?.length) {
+	console.error(`${indexPath} was made without --sites; use a fresh --cache to keep pixels at them.`);
+	process.exit(1);
+}
 console.log(`${scans.length} scans to fetch, ${from} to ${to} UTC`);
 
 let done = 0;
@@ -162,7 +180,7 @@ async function keep(scan: number): Promise<void> {
 		index = await pixelIndex(segment);
 		mkdirSync(cache, { recursive: true });
 		writeFileSync(indexPath, JSON.stringify(index));
-		console.log(`Keeping ${index.positions.length} pixels around ${index.sites.length} farms and every GXP`);
+		console.log(`Keeping ${index.positions.length} pixels around ${index.sites.length} farms, ${index.roofs?.length ?? 0} other sites and every GXP`);
 	}
 	const { projection } = index;
 	if (segment.columns !== projection.columns || segment.columnOffset !== projection.columnOffset || segment.lineOffset !== projection.lineOffset) {

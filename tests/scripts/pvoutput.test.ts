@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseOutputs, parseSearch, parseSystem, PvOutput, PvOutputError } from "../../scripts/pvoutput.ts";
+import { parseOutputs, parseSearch, parseStatus, parseSystem, PvOutput, PvOutputError, spreadOrder } from "../../scripts/pvoutput.ts";
 
 // Examples from https://pvoutput.org/help/api_specification.html
 describe("parseSearch", () => {
@@ -29,11 +29,13 @@ describe("parseSystem", () => {
 			name: "PVOutput Demo",
 			sizeW: 3200,
 			inverterW: 5000,
+			inverter: "Fronius",
 			orientation: "N",
 			tiltDegrees: 20,
 			shade: "No",
 			lat: -33.868135,
 			long: 151.133423,
+			statusIntervalMin: 5,
 		});
 	});
 
@@ -51,6 +53,30 @@ describe("parseOutputs", () => {
 			{ date: "2021-02-18", generatedWh: 479 },
 			{ date: "2021-02-17", generatedWh: null },
 		]);
+	});
+});
+
+describe("parseStatus", () => {
+	it("reads each status, with NaN as unknown", () => {
+		expect(
+			parseStatus(
+				"20200228,10:30,239,0.054,710,708,0.159,70,130,NaN,NaN;20200228,10:35,NaN,NaN,0,NaN,NaN,NaN,NaN,NaN,NaN;",
+			),
+		).toEqual([
+			{ date: "2020-02-28", time: "10:30", energyWh: 239, powerW: 710, averageW: 708 },
+			{ date: "2020-02-28", time: "10:35", energyWh: null, powerW: 0, averageW: null },
+		]);
+	});
+});
+
+describe("spreadOrder", () => {
+	it("visits every index once", () => {
+		expect([...spreadOrder(183)].sort((a, b) => a - b)).toEqual(Array.from({ length: 183 }, (_, i) => i));
+	});
+
+	it("spreads the first few across the range", () => {
+		expect(spreadOrder(8)).toEqual([0, 4, 2, 6, 1, 5, 3, 7]);
+		expect(spreadOrder(6)).toEqual([0, 4, 2, 1, 5, 3]);
 	});
 });
 
@@ -84,6 +110,19 @@ describe("PvOutput", () => {
 			["20260801", "20260919"],
 			["20260920", "20261025"],
 		]);
+	});
+
+	it("reads a day's statuses, or null on a day with none", async () => {
+		const fetch = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValueOnce(new Response("20261120,05:30,0,0,12,10,0.001,NaN,NaN,NaN,NaN"))
+			.mockResolvedValueOnce(new Response("Bad request 400: No status found", { status: 400 }));
+		const client = new PvOutput("key", "111");
+
+		expect(await client.status("222", "2026-11-20")).toContain("05:30");
+		expect(await client.status("222", "2026-11-21")).toBeNull();
+		const params = new URL(String(fetch.mock.calls[0][0])).searchParams;
+		expect(Object.fromEntries(params)).toEqual({ sid1: "222", d: "20261120", h: "1", limit: "288", asc: "1" });
 	});
 
 	it("recognises a refusal for want of Donation mode", async () => {
