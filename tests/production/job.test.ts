@@ -6,6 +6,7 @@ import { type HimawariState, type IrradianceDay, irradianceKey, STATE_KEY, write
 import { FORECAST_MODELS, SKY_FACTORS } from "../../src/production/blend";
 import { estimateDay, estimateKey, NoCapacityError, runProductionJob } from "../../src/production/job";
 import { gxpWeatherPoints } from "../../src/production/locations";
+import { CRONS } from "../../src/schedule";
 import { himawariPixels, nzDate, WeatherFetchError, WeatherUnavailableError } from "../../src/production/weather";
 
 const ISLINGTON_LAT = -43.5;
@@ -35,6 +36,9 @@ const nearIslington = (lat: string, long: string) =>
 // none taken after `satelliteUntil` (as when Open-Meteo falls behind); like
 // the archive, it serves UTC days, and none after today's in UTC.
 function mockOpenMeteo({
+	// When the forecast models' runs became available, every six hours (null
+	// for Open-Meteo not saying): by default, one before any forecast here.
+	modelRunsAt = [0] as number[] | null,
 	nulls = false,
 	status = 200,
 	satellite = 1000,
@@ -73,6 +77,12 @@ function mockOpenMeteo({
 			);
 		}
 		if (url.hostname !== FORECAST) return new Response("Not found", { status: 404 });
+		if (url.pathname.startsWith("/data/")) {
+			const latest = modelRunsAt && Math.max(...modelRunsAt.filter((time) => time <= Date.now()));
+			return latest === null
+				? new Response("Not found", { status: 404 })
+				: Response.json({ last_run_availability_time: latest / 1000, update_interval_seconds: 6 * 3600 });
+		}
 		if (status !== 200) return Response.json({ error: true, reason: "Too many requests" }, { status });
 		if (date < from || date > "2026-11-09") {
 			return Response.json(
@@ -120,8 +130,12 @@ function byModel(series: Record<string, unknown>, url: URL) {
 	};
 }
 
+// Calls to an Open-Meteo API, leaving out asking when the models last ran.
 function callsTo(fetch: ReturnType<typeof mockOpenMeteo>, hostname: string) {
-	return fetch.mock.calls.filter(([input]) => new URL(String(input)).hostname === hostname);
+	return fetch.mock.calls.filter(([input]) => {
+		const url = new URL(String(input));
+		return url.hostname === hostname && !url.pathname.startsWith("/data/");
+	});
 }
 
 // Satellite requests for every pixel, and those for one, checking for newer readings.
@@ -224,7 +238,7 @@ describe("estimateDay", () => {
 		const fetch = mockOpenMeteo();
 		await estimate();
 
-		const url = new URL(String(fetch.mock.calls[0][0]));
+		const url = new URL(String(callsTo(fetch, FORECAST)[0][0]));
 		expect(Object.fromEntries(url.searchParams)).toMatchObject({
 			latitude: [gxpLocations.gxps.ISL.centre[0], gxpLocations.gxps.ASB.centre[0]].map((lat) => lat.toFixed(4)).join(","),
 			minutely_15: "shortwave_radiation_instant,direct_normal_irradiance_instant,diffuse_radiation_instant,temperature_2m",
@@ -235,7 +249,7 @@ describe("estimateDay", () => {
 		});
 	});
 
-	it("reuses today's forecast for three hours", async () => {
+	it("reuses today's forecast until a model has run since, for up to three hours", async () => {
 		const fetch = mockOpenMeteo();
 		await estimate();
 		vi.setSystemTime(NOW + 179 * MINUTE);
@@ -245,6 +259,46 @@ describe("estimateDay", () => {
 		vi.setSystemTime(NOW + 181 * MINUTE);
 		await estimate();
 		expect(callsTo(fetch, FORECAST)).toHaveLength(2);
+	});
+
+	it("fetches today's forecast again once a model's new run has had time to reach every server", async () => {
+		// A run ready 10 minutes after the forecast's first fetched, six hours
+		// after the last.
+		const fetch = mockOpenMeteo({ modelRunsAt: [NOW + 10 * MINUTE - 6 * 60 * MINUTE, NOW + 10 * MINUTE] });
+		await estimate();
+		vi.setSystemTime(NOW + 15 * MINUTE);
+		await estimate();
+		expect(callsTo(fetch, FORECAST)).toHaveLength(1);
+		vi.setSystemTime(NOW + 20 * MINUTE);
+		await estimate();
+		expect(callsTo(fetch, FORECAST)).toHaveLength(2);
+		// Not again for the same run, and Open-Meteo's not asked till the next is due.
+		const asked = () => fetch.mock.calls.filter(([input]) => new URL(String(input)).pathname.startsWith("/data/")).length;
+		const askedBefore = asked();
+		vi.setSystemTime(NOW + 40 * MINUTE);
+		await estimate();
+		expect([callsTo(fetch, FORECAST).length, asked()]).toEqual([2, askedBefore]);
+	});
+
+	it("fetches today's forecast every three hours when Open-Meteo can't say when the models ran", async () => {
+		const fetch = mockOpenMeteo({ modelRunsAt: null });
+		await estimate();
+		vi.setSystemTime(NOW + 179 * MINUTE);
+		await estimate();
+		expect(callsTo(fetch, FORECAST)).toHaveLength(1);
+		vi.setSystemTime(NOW + 181 * MINUTE);
+		await estimate();
+		expect(callsTo(fetch, FORECAST)).toHaveLength(2);
+	});
+
+	it("doesn't ask when the models ran for a forecast fetched after its day was over", async () => {
+		const fetch = mockOpenMeteo({ modelRunsAt: [0, Date.parse("2026-10-27T01:00:00+13:00")] });
+		vi.setSystemTime(Date.parse("2026-10-27T00:30:00+13:00"));
+		await estimate("2026-10-26");
+		fetch.mockClear();
+		vi.setSystemTime(Date.parse("2026-10-27T01:30:00+13:00"));
+		await estimate("2026-10-26");
+		expect(fetch).not.toHaveBeenCalled();
 	});
 
 	it("refreshes the satellite every half hour from 10am to 4pm, and hourly otherwise", async () => {
@@ -462,7 +516,7 @@ describe("estimateDay", () => {
 		const fetch = mockOpenMeteo();
 		const result = await estimate("2026-10-25");
 
-		expect(new URL(String(fetch.mock.calls[0][0])).searchParams.get("start_date")).toBe("2026-10-25");
+		expect(new URL(String(callsTo(fetch, FORECAST)[0][0])).searchParams.get("start_date")).toBe("2026-10-25");
 		expect(result).toMatchObject({
 			date: "2026-10-25",
 			total: { distributedMw: 83.561, productionMw: null },
@@ -699,15 +753,15 @@ describe("runProductionJob", () => {
 		const runAt = async (clock: string, lateMs: number) => {
 			const due = new Date(`2026-10-26T${clock}:00+13:00`);
 			vi.setSystemTime(due.getTime() + lateMs);
-			const controller = createScheduledController({ cron: "*/10 * * * *", scheduledTime: due });
+			const controller = createScheduledController({ cron: CRONS.production, scheduledTime: due });
 			await worker.scheduled(controller, env, createExecutionContext());
 		};
 
-		await runAt("10:00", 5000);
-		expect(await stored("2026-10-26")).toMatchObject({ time: "2026-10-25T21:00:00.000Z" });
+		await runAt("10:06", 5000);
+		expect(await stored("2026-10-26")).toMatchObject({ time: "2026-10-25T21:06:00.000Z" });
 		expect(satelliteCalls(fetch).fetches).toBe(2);
 		// Half an hour after it was last due, so today's satellite is refreshed.
-		await runAt("10:30", 2000);
+		await runAt("10:36", 2000);
 		expect(satelliteCalls(fetch).fetches).toBe(3);
 	});
 });

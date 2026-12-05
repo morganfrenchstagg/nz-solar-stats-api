@@ -32,7 +32,7 @@
 		// fortnight of past weather to backfill from. src/schedule.ts has the
 		// same strings, to tell them apart by and to cache responses until the
 		// next one storing their data.
-		"crons": ["0 18 * * *", "*/10 * * * *", "7,17,27,37,47,57 * * * *", "5,15,25,35,45,55 * * * *", "35 10,14 * * *"]
+		"crons": ["0 18 * * *", "5,15,25,35,45,55 * * * *", "6,16,26,36,46,56 * * * *", "1,11,21,31,41,51 * * * *", "35 10,14 * * *"]
 	},
 	"vars": {
 		// Rānui solar farm's Node-RED dashboard, host:port, whose readings

@@ -4,12 +4,15 @@
 export const CRONS = {
 	// Daily at 6–7am NZ time.
 	capacity: "0 18 * * *",
-	production: "*/10 * * * *",
-	// Himawari's scans, three minutes after each one's files should have
-	// landed and three before the production run that uses them.
-	himawari: "7,17,27,37,47,57 * * * *",
+	// Himawari's scans: each one's files land 12.5–14 minutes after it starts,
+	// so at 5 past, the scan from 15 minutes before is there (every one of 4
+	// December 2026's was).
+	himawari: "5,15,25,35,45,55 * * * *",
+	// A minute after, once the newest scan's been read: its reading is six
+	// minutes old when the estimate's made.
+	production: "6,16,26,36,46,56 * * * *",
 	// Five minutes after each production run.
-	aggregate: "5,15,25,35,45,55 * * * *",
+	aggregate: "1,11,21,31,41,51 * * * *",
 	// Twice a day, at NZ night.
 	weatherArchive: "35 10,14 * * *",
 } as const;

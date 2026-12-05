@@ -75,7 +75,7 @@ describe("GET /solar-energy/...", () => {
 			await env.DATASET.put(energyKey("weekly", "2026"), JSON.stringify({ data: [] }));
 			await env.DATASET.put(energyKey("monthly", "2026"), JSON.stringify({ data: [] }));
 			// Its 02:05 UTC run, allowed two minutes.
-			expect((await getEnergy(path)).cacheControl).toBe("public, max-age=4020");
+			expect((await getEnergy(path)).cacheControl).toBe("public, max-age=3780");
 		},
 	);
 
@@ -95,7 +95,7 @@ describe("GET /solar-energy/...", () => {
 		// be estimated.
 		vi.setSystemTime(Date.parse("2026-10-31T11:02:00Z"));
 		// To the aggregate job's 12:05 UTC run, allowed two minutes.
-		expect((await getEnergy("/daily/2026-10")).cacheControl).toBe("public, max-age=3900");
+		expect((await getEnergy("/daily/2026-10")).cacheControl).toBe("public, max-age=3660");
 		// A day later, it waits for the archive job's 14:35 UTC run.
 		vi.setSystemTime(Date.parse("2026-11-01T11:02:00Z"));
 		expect((await getEnergy("/daily/2026-10")).cacheControl).toBe("public, max-age=13980");
@@ -139,7 +139,7 @@ describe("GET /solar-energy", () => {
 
 		expect(status).toBe(200);
 		// Until the aggregate job's 01:05 UTC run, allowed two minutes.
-		expect(cacheControl).toBe("public, max-age=420");
+		expect(cacheControl).toBe("public, max-age=180");
 		expect(body.result).toEqual({
 			backfillFrom: "2026-09-30",
 			estimatedFrom: "2026-10-23",

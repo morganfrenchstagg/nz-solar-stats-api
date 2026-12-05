@@ -101,7 +101,7 @@ describe("GET /solar-production[/{date}]", () => {
 		async (path) => {
 			vi.setSystemTime(Date.parse("2026-10-26T01:03:00Z"));
 			// Its 01:10 UTC run, allowed two minutes.
-			expect((await getProduction(path)).cacheControl).toBe("public, max-age=540");
+			expect((await getProduction(path)).cacheControl).toBe("public, max-age=300");
 		},
 	);
 
