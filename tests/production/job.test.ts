@@ -395,6 +395,19 @@ describe("estimateDay", () => {
 		expect(at("15:30")).toBeLessThan(49.414); // two hours on, still short of the forecast's own
 	});
 
+	it("estimates the day from the forecast alone as well, to compare with the satellite's", async () => {
+		mockOpenMeteo({ satellite: 500 });
+		const result = await estimate();
+		const nineAm = result.profileTimes.indexOf(new Date("2026-10-26T09:00:00+13:00").toISOString());
+
+		expect(result.total.forecastProfileMw).toEqual(Array(144).fill(49.414));
+		expect(result.gxps.map((gxp: any) => [gxp.gxp, gxp.forecastProfileMw[nineAm]])).toEqual([
+			["ISL", 49.414],
+			["ASB", 0],
+		]);
+		expect(result.total.profileMw[nineAm]).toBeLessThan(49.414 / 1.9);
+	});
+
 	it("scales the satellite's readings for the sky once the sun is well up", async () => {
 		restoreSkyFactors();
 		mockOpenMeteo();

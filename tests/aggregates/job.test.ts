@@ -429,6 +429,8 @@ describe("runAggregateJob", () => {
 			total: { distributedMw: 83.561, productionMw: null },
 		});
 		expect(day.total.profileMw).toEqual(Array(144).fill(ISL_MW));
+		// Only the production job's estimates have the forecast's alone to compare.
+		expect(day.total).not.toHaveProperty("forecastProfileMw");
 
 		const october = await stored(energyKey("daily", "2026-10"));
 		expect(october.data).toHaveLength(14);

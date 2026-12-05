@@ -20,6 +20,12 @@ const production = z.object({
 		.nullable()
 		.describe("Estimated output at time, when the estimate was made, in MW AC. Null for other days."),
 	profileMw: z.array(z.number()).describe("Estimated output at each of profileTimes, in MW AC"),
+	forecastProfileMw: z
+		.array(z.number())
+		.optional()
+		.describe(
+			"Estimated output at each of profileTimes from the forecast's sunlight alone, without the satellite's readings, in MW AC: to compare with profileMw up to observedUntil. It's the forecast as last fetched, not as it stood beforehand. Only in today's and yesterday's estimates.",
+		),
 });
 
 const gxpProduction = production.extend({

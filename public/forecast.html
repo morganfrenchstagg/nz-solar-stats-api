@@ -16,6 +16,7 @@
 		--axis: #c3c2b7;
 		--border: rgba(11, 11, 11, 0.10);
 		--series-1: #2a78d6;
+		--series-2: #eb6834;
 	}
 	@media (prefers-color-scheme: dark) {
 		:root {
@@ -29,6 +30,7 @@
 			--axis: #383835;
 			--border: rgba(255, 255, 255, 0.10);
 			--series-1: #3987e5;
+			--series-2: #d95926;
 		}
 	}
 
@@ -103,12 +105,14 @@
 	.area { fill: var(--series-1); fill-opacity: 0.1; }
 	.line { fill: none; stroke: var(--series-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 	.line.forecast { stroke-dasharray: 5 4; }
-	.key { display: flex; gap: 16px; margin-bottom: 8px; font-size: 13px; color: var(--text-secondary); }
+	.line.alone { stroke: var(--series-2); }
+	.key { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 8px; font-size: 13px; color: var(--text-secondary); }
 	.key span { display: flex; align-items: center; gap: 6px; }
 	.key svg { width: 20px; height: 4px; overflow: visible; }
 	.now-rule { stroke: var(--text-muted); stroke-width: 1; shape-rendering: crispEdges; }
 	.crosshair { stroke: var(--axis); stroke-width: 1; shape-rendering: crispEdges; }
 	.dot { fill: var(--series-1); stroke: var(--surface-1); stroke-width: 2; }
+	.dot.alone { fill: var(--series-2); }
 	.hit { fill: transparent; cursor: crosshair; }
 
 	.tooltip {
@@ -122,16 +126,20 @@
 		font-size: 13px;
 		white-space: nowrap;
 	}
-	.tooltip strong { display: block; font-size: 15px; }
-	.tooltip span { color: var(--text-secondary); }
+	.tooltip-time { color: var(--text-secondary); }
+	.tooltip-row { display: flex; align-items: center; gap: 6px; }
+	.tooltip-row svg { width: 14px; height: 4px; overflow: visible; }
+	.tooltip-row span { flex: 1; color: var(--text-secondary); }
+	.tooltip-row strong { margin-left: 12px; font-variant-numeric: tabular-nums; }
 
 	details { margin-top: 12px; }
 	summary { cursor: pointer; color: var(--text-secondary); }
 	.table-wrap { max-height: 320px; overflow-y: auto; margin-top: 8px; }
-	table { border-collapse: collapse; width: 100%; max-width: 360px; font-size: 13px; }
+	table { border-collapse: collapse; width: 100%; max-width: 480px; font-size: 13px; }
 	th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--grid); }
+	td { white-space: nowrap; }
 	th { color: var(--text-secondary); font-weight: 600; position: sticky; top: 0; background: var(--surface-1); }
-	td:last-child, th:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+	td + td, th + th { text-align: right; font-variant-numeric: tabular-nums; }
 
 	.status { color: var(--text-secondary); }
 	footer { color: var(--text-muted); font-size: 13px; margin-top: 16px; }
@@ -165,16 +173,27 @@
 		<div class="key">
 			<span id="key-observed"><svg aria-hidden="true"><line class="line" x1="0" y1="2" x2="20" y2="2"/></svg>Satellite</span>
 			<span id="key-forecast"><svg aria-hidden="true"><line class="line forecast" x1="0" y1="2" x2="20" y2="2"/></svg>Forecast</span>
+			<span id="key-alone"><svg aria-hidden="true"><line class="line forecast alone" x1="0" y1="2" x2="20" y2="2"/></svg>Forecast alone</span>
 		</div>
 		<div class="plot" id="plot" tabindex="0" aria-label="Output chart. Use the arrow keys to read values.">
 			<svg id="svg" role="img"></svg>
-			<div class="tooltip" id="tooltip" aria-live="polite" hidden><strong id="tooltip-value"></strong><span id="tooltip-time"></span></div>
+			<div class="tooltip" id="tooltip" aria-live="polite" hidden>
+				<div class="tooltip-time" id="tooltip-time"></div>
+				<div class="tooltip-row">
+					<svg aria-hidden="true"><line class="line" id="tooltip-swatch" x1="0" y1="2" x2="14" y2="2"/></svg>
+					<span id="tooltip-label"></span><strong id="tooltip-value"></strong>
+				</div>
+				<div class="tooltip-row" id="tooltip-alone-row">
+					<svg aria-hidden="true"><line class="line forecast alone" x1="0" y1="2" x2="14" y2="2"/></svg>
+					<span>Forecast alone</span><strong id="tooltip-alone"></strong>
+				</div>
+			</div>
 		</div>
 		<details>
 			<summary>Table view</summary>
 			<div class="table-wrap">
 				<table>
-					<thead><tr><th scope="col">Time</th><th scope="col">Output (MW)</th></tr></thead>
+					<thead><tr><th scope="col">Time</th><th scope="col">Output (MW)</th><th scope="col" id="table-alone">Forecast alone (MW)</th></tr></thead>
 					<tbody id="table-body"></tbody>
 				</table>
 			</div>
@@ -185,7 +204,8 @@
 		<p>
 			Rooftops are modelled as a mix of roofs facing north, north-east, north-west, east and west, fitted to NZ rooftops on PVOutput, and farm-sized steps in capacity as fixed north-facing farms, with weather
 			taken where its customers live rather than at the substation. Irradiance is worked out from Himawari's scans
-			every 10 minutes for times that have passed (each scan's in about 16 minutes after it starts), and the forecast after that (hourly, smoothed between hours). Capacities are registry nameplate MW AC, net of dispatched solar
+			every 10 minutes for times that have passed (each scan's in about 16 minutes after it starts), and the forecast after that (hourly, smoothed between hours).
+			Where the satellite has readings, the estimate from the forecast alone is drawn too, to compare: that's the latest forecast for those times, not what was forecast beforehand. Capacities are registry nameplate MW AC, net of dispatched solar
 			farms. Data from the <a href="/">NZ Solar Stats API</a>.
 		</p>
 		<p>
@@ -287,9 +307,20 @@
 		gxp = select.value;
 	}
 
+	// How many of the day's steps the satellite has readings for.
+	function observedSteps() {
+		if (data.observedUntil === null) return 0;
+		const until = Date.parse(data.observedUntil);
+		return times.filter((time) => time <= until).length;
+	}
+
 	function render() {
 		const series = selectedSeries();
 		const profile = series.profileMw;
+		const observed = observedSteps();
+		// The estimate from the forecast alone over those steps, to compare
+		// with the satellite's. Estimates stored before it was added have none.
+		const alone = series.forecastProfileMw && observed > 0 ? series.forecastProfileMw.slice(0, observed) : null;
 		const peakIndex = profile.reduce((best, mw, index) => (mw > profile[best] ? index : best), 0);
 		const energyMwh = profile.reduce((sum, mw) => sum + mw, 0) * (intervalMs / 3600000);
 		const estimatedAt = Date.parse(data.time);
@@ -308,6 +339,7 @@
 			date + (isLive ? " · estimated at " + timeFormat.format(estimatedAt) : " · whole day") + " · " + sources;
 		document.getElementById("key-observed").hidden = observedUntil === null;
 		document.getElementById("key-forecast").hidden = observedUntil !== null && observedUntil >= times[times.length - 1];
+		document.getElementById("key-alone").hidden = !alone;
 		document.getElementById("now-tile").hidden = !isLive;
 		if (isLive) {
 			document.getElementById("now-value").textContent = formatMw(series.productionMw);
@@ -327,17 +359,20 @@
 		document.getElementById("stats").hidden = false;
 		document.getElementById("chart").hidden = false;
 
-		renderTable(profile);
-		renderChart(series, peakIndex, estimatedAt);
+		renderTable(profile, alone);
+		renderChart(series, alone, observed, peakIndex, estimatedAt);
 	}
 
-	function renderTable(profile) {
+	function renderTable(profile, alone) {
 		const body = document.getElementById("table-body");
+		const format = (mw) => mw.toLocaleString("en-NZ", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+		document.getElementById("table-alone").hidden = !alone;
 		body.replaceChildren();
 		profile.forEach((mw, index) => {
 			const row = body.insertRow();
 			row.insertCell().textContent = timeFormat.format(times[index]);
-			row.insertCell().textContent = mw.toLocaleString("en-NZ", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+			row.insertCell().textContent = format(mw);
+			if (alone) row.insertCell().textContent = index < alone.length ? format(alone[index]) : "–";
 		});
 	}
 
@@ -354,7 +389,7 @@
 		return node;
 	}
 
-	function renderChart(series, peakIndex, estimatedAt) {
+	function renderChart(series, alone, observed, peakIndex, estimatedAt) {
 		const width = plot.clientWidth;
 		const margin = { top: 24, right: 12, bottom: 28, left: 52 };
 		const plotHeight = 240;
@@ -374,7 +409,9 @@
 		svg.setAttribute(
 			"aria-label",
 			series.label + ": estimated output peaks at " + formatMw(series.profileMw[peakIndex]) +
-				" at " + timeFormat.format(times[peakIndex]) + ". Full values are in the table view.",
+				" at " + timeFormat.format(times[peakIndex]) + "." +
+				(alone ? " Where the satellite has readings, the estimate from the forecast alone is drawn too." : "") +
+				" Full values are in the table view.",
 		);
 
 		for (let i = 0; i <= ticks; i++) {
@@ -393,11 +430,13 @@
 
 		const points = series.profileMw.map((mw, index) => x(times[index]) + "," + y(mw));
 		el("path", { class: "area", d: "M" + x(start) + "," + y(0) + "L" + points.join("L") + "L" + x(times[times.length - 1]) + "," + y(0) + "Z" }, svg);
+		// The forecast alone, beneath the estimate.
+		if (alone) {
+			el("path", { class: "line forecast alone", d: "M" + alone.map((mw, index) => x(times[index]) + "," + y(mw)).join("L") }, svg);
+		}
 		// Solid where the satellite has readings, dashed where it's the forecast.
-		const observedUntil = data.observedUntil === null ? -Infinity : Date.parse(data.observedUntil);
-		const split = times.filter((time) => time <= observedUntil).length;
-		if (split > 0) el("path", { class: "line", d: "M" + points.slice(0, split).join("L") }, svg);
-		if (split < points.length) el("path", { class: "line forecast", d: "M" + points.slice(Math.max(split - 1, 0)).join("L") }, svg);
+		if (observed > 0) el("path", { class: "line", d: "M" + points.slice(0, observed).join("L") }, svg);
+		if (observed < points.length) el("path", { class: "line forecast", d: "M" + points.slice(Math.max(observed - 1, 0)).join("L") }, svg);
 
 		if (series.productionMw !== null && estimatedAt >= start && estimatedAt <= end) {
 			el("line", { class: "now-rule", x1: x(estimatedAt), x2: x(estimatedAt), y1: margin.top - 6, y2: y(0) }, svg);
@@ -407,6 +446,7 @@
 		}
 
 		const crosshair = el("line", { class: "crosshair", y1: margin.top, y2: y(0), visibility: "hidden" }, svg);
+		const aloneDot = el("circle", { class: "dot alone", r: 4, visibility: "hidden" }, svg);
 		const hoverDot = el("circle", { class: "dot", r: 4, visibility: "hidden" }, svg);
 		const hit = el("rect", { class: "hit", x: margin.left, y: 0, width: width - margin.left - margin.right, height: margin.top + plotHeight }, svg);
 		hit.addEventListener("pointermove", (event) => {
@@ -416,14 +456,15 @@
 		});
 		hit.addEventListener("pointerleave", hidePoint);
 
-		chart = { series, x, y, crosshair, hoverDot, width, estimatedAt, peakIndex };
+		chart = { series, alone, observed, x, y, crosshair, hoverDot, aloneDot, width, estimatedAt, peakIndex };
 		if (hoverIndex !== null) showPoint(hoverIndex);
 	}
 
 	function showPoint(index) {
-		const { series, x, y, crosshair, hoverDot, width } = chart;
+		const { series, alone, observed, x, y, crosshair, hoverDot, aloneDot, width } = chart;
 		hoverIndex = Math.max(0, Math.min(times.length - 1, index));
 		const mw = series.profileMw[hoverIndex];
+		const aloneMw = alone && hoverIndex < alone.length ? alone[hoverIndex] : null;
 		const px = x(times[hoverIndex]);
 		crosshair.setAttribute("x1", px);
 		crosshair.setAttribute("x2", px);
@@ -431,15 +472,24 @@
 		hoverDot.setAttribute("cx", px);
 		hoverDot.setAttribute("cy", y(mw));
 		hoverDot.setAttribute("visibility", "visible");
+		aloneDot.setAttribute("visibility", aloneMw === null ? "hidden" : "visible");
+		if (aloneMw !== null) {
+			aloneDot.setAttribute("cx", px);
+			aloneDot.setAttribute("cy", y(aloneMw));
+		}
 
+		const fromSatellite = hoverIndex < observed;
+		document.getElementById("tooltip-time").textContent = timeFormat.format(times[hoverIndex]);
+		document.getElementById("tooltip-swatch").classList.toggle("forecast", !fromSatellite);
+		document.getElementById("tooltip-label").textContent = fromSatellite ? "Satellite" : "Forecast";
 		document.getElementById("tooltip-value").textContent = formatMw(mw);
-		const observed = data.observedUntil !== null && times[hoverIndex] <= Date.parse(data.observedUntil);
-		document.getElementById("tooltip-time").textContent =
-			timeFormat.format(times[hoverIndex]) + (observed ? " · satellite" : " · forecast");
+		document.getElementById("tooltip-alone-row").hidden = aloneMw === null;
+		if (aloneMw !== null) document.getElementById("tooltip-alone").textContent = formatMw(aloneMw);
 		tooltip.hidden = false;
 		const left = px + 12 + tooltip.offsetWidth > width ? px - 12 - tooltip.offsetWidth : px + 12;
+		const top = aloneMw === null ? y(mw) : Math.min(y(mw), y(aloneMw));
 		tooltip.style.left = left + "px";
-		tooltip.style.top = Math.max(0, y(mw) - tooltip.offsetHeight - 8) + "px";
+		tooltip.style.top = Math.max(0, top - tooltip.offsetHeight - 8) + "px";
 	}
 
 	function hidePoint() {
@@ -448,6 +498,7 @@
 		if (!chart) return;
 		chart.crosshair.setAttribute("visibility", "hidden");
 		chart.hoverDot.setAttribute("visibility", "hidden");
+		chart.aloneDot.setAttribute("visibility", "hidden");
 	}
 
 	plot.addEventListener("focus", () => {

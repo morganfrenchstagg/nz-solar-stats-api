@@ -50,7 +50,7 @@ Each run is estimated as at the time it was due rather than when it started, a f
 
 EMI only publishes month-end snapshots, a few weeks after each month. So each GXP's capacity on a date is its latest snapshot on or before it, plus growth since at its recent rate (`src/production/capacity.ts`): an exponentially weighted average of the last year's month-on-month changes, each counting half as much as one three months newer. Farm-sized steps that aren't dispatched, such as Rānui's 10 MW at Blenheim, are stored as `step_mw` and left out of the rate, since they're one-offs. Predicting each month-end from the one before over 2024–26, this cut the NZ total's miss from 13.1 MW (always short) to 2.9 MW, and the average GXP's from 0.127 to 0.084 MW.
 
-`/forecast` is a page charting that estimate for NZ or any one GXP, today or yesterday (e.g. `/forecast?gxp=ISL&day=yesterday`). It's a static file in `public/`, served by Workers Static Assets.
+`/forecast` is a page charting that estimate for NZ or any one GXP, today or yesterday (e.g. `/forecast?gxp=ISL&day=yesterday`). It's a static file in `public/`, served by Workers Static Assets. Where the satellite has readings, it also charts the estimate from the forecast's sunlight alone, to compare: each of the production job's files has it as `forecastProfileMw`, everything else as in the estimate, Rānui's readings included. That's the forecast as last fetched for those times, not what was forecast beforehand. It about doubles a file, to some 200 KB (57 KB compressed). The aggregate job's files don't have it, so the model's fingerprint is unchanged.
 
 The production model (`src/production/estimate.ts`) splits each GXP's capacity in two:
 

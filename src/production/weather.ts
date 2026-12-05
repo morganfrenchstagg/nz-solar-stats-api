@@ -162,19 +162,20 @@ export function previousDate(date: string): string {
 }
 
 // The day's weather, with satellite irradiance for whatever has already
-// happened and the forecast for the rest. The satellite's is worked out from
-// Himawari's scans (see himawari/ingest.ts) and kept in `bucket`; Open-Meteo's
-// copy of JAXA's irradiance is only asked for on a day there's none of that.
+// happened and the forecast for the rest, and the forecast's alone to compare
+// it with. The satellite's is worked out from Himawari's scans (see
+// himawari/ingest.ts) and kept in `bucket`; Open-Meteo's copy of JAXA's
+// irradiance is only asked for on a day there's none of that.
 export async function getWeather(
 	db: D1Database,
 	bucket: R2Bucket,
 	locations: WeatherLocation[],
 	date: string,
 	now: Date,
-): Promise<DayWeather> {
+): Promise<{ weather: DayWeather; forecastOnly: DayWeather }> {
 	const forecast = await getForecast(db, locations, date, now);
 	const satellite = await getSatellite(db, bucket, locations, date, now, forecast);
-	return blendWeather(forecast, satellite, locations);
+	return { weather: blendWeather(forecast, satellite, locations), forecastOnly: blendWeather(forecast, null, locations) };
 }
 
 // A day's weather at each location every 10 minutes, from its forecast and
