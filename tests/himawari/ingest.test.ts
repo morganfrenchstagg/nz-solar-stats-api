@@ -1,0 +1,350 @@
+import { createExecutionContext, createScheduledController, env } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bunzip2 } from "../../src/himawari/bzip2";
+import { albedo, lineColumn, observedAt, parseSegment } from "../../src/himawari/hsd";
+import { HIMAWARI_START, readHimawariScans, SCAN_MS } from "../../src/himawari/ingest";
+import { irradiance, normalisedReflectance, sunGeometry } from "../../src/himawari/retrieval";
+import {
+	backgroundKey,
+	decodeSlot,
+	encodeSlot,
+	type HimawariState,
+	type IrradianceDay,
+	irradianceKey,
+	LABEL_DELAY_MS,
+	NO_READING,
+	PIXELS_KEY,
+	pixelKey,
+	readJson,
+	REFLECTANCE_SCALE,
+	type SlotHistory,
+	STATE_KEY,
+	writeJson,
+} from "../../src/himawari/store";
+import worker from "../../src/index";
+import { gxpWeatherPoints } from "../../src/production/locations";
+import { himawariPixels, himawariSatellite, type WeatherLocation } from "../../src/production/weather";
+import { CRONS } from "../../src/schedule";
+import { CLEAR_SEGMENT_BZ2, CLOUDY_SEGMENT_BZ2, fromBase64 } from "./fixtures";
+
+// The fixtures' scan: 1pm in NZ on 2 December 2026.
+const SCAN = Date.parse("2026-12-02T00:00:00Z");
+const MINUTE = 60 * 1000;
+const DAY = 24 * 60 * MINUTE;
+const CLEAR = fromBase64(CLEAR_SEGMENT_BZ2);
+const CLOUDY = fromBase64(CLOUDY_SEGMENT_BZ2);
+const ISLINGTON: WeatherLocation = { id: "ISL", ...gxpWeatherPoints("ISL", { lat: -43.55, long: 172.48 }, 100) };
+const KEYS = ISLINGTON.pixels.map(pixelKey);
+
+// Serves each scan's segment 9 as `scene` has it: a file, or a status.
+function mockBucket(scene: (scan: number) => Uint8Array | number = () => CLEAR) {
+	return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+		const url = String(input instanceof Request ? input.url : input);
+		const [, date, time] = url.match(/HS_H09_(\d{8})_(\d{4})_B02_FLDK_R10_S0910\.DAT\.bz2$/)!;
+		const scan = Date.parse(`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}T${time.slice(0, 2)}:${time.slice(2)}:00Z`);
+		const result = scene(scan);
+		return typeof result === "number" ? new Response("", { status: result }) : new Response(result);
+	});
+}
+
+const scansFetched = (fetch: ReturnType<typeof mockBucket>) =>
+	fetch.mock.calls.map(([input]) => String(input).match(/_(\d{4})_B02/)![1]);
+
+const run = (now: number, options: { start?: number; maxScans?: number } = {}) =>
+	readHimawariScans(env, new Date(now), options);
+
+const state = () => readJson<HimawariState>(env.DATASET, STATE_KEY);
+const dayOf = async (date = "2026-12-02") => (await readJson<IrradianceDay>(env.DATASET, irradianceKey(date)))!;
+
+// Each of Islington's pixels' normalised reflectance in a scene, as stored.
+function reflectances(file: Uint8Array) {
+	const segment = parseSegment(bunzip2(file));
+	const observed = observedAt(segment, lineColumn(segment, -41, 174).line);
+	return ISLINGTON.pixels.map(({ lat, long }) => {
+		const sun = sunGeometry(observed, lat, long);
+		const reflectance = normalisedReflectance(albedo(segment, 75, 100)!, sun)!;
+		return { sun, stored: Math.round(reflectance * REFLECTANCE_SCALE) };
+	});
+}
+
+// What Islington should read in a scene, its pixels weighted by their
+// people, where every pixel's background is as the clear scene has it.
+function expectedGhi(file: Uint8Array): number {
+	const clear = reflectances(CLEAR);
+	const scene = reflectances(file);
+	let total = 0;
+	let weight = 0;
+	ISLINGTON.pixels.forEach((pixel, i) => {
+		const { ghiWm2 } = irradiance(scene[i].stored / REFLECTANCE_SCALE, clear[i].stored / REFLECTANCE_SCALE, scene[i].sun);
+		total += ghiWm2 * pixel.weight;
+		weight += pixel.weight;
+	});
+	return Math.round(total / weight);
+}
+
+// The fortnight of scans before SCAN within half an hour of its time of day,
+// all read, with each of Islington's pixels as the clear scene has them.
+async function seedHistory() {
+	const clear = reflectances(CLEAR).map(({ stored }) => stored);
+	await writeJson(env.DATASET, PIXELS_KEY, KEYS);
+	const slots = new Map<string, SlotHistory>();
+	for (let offset = -3; offset <= 3; offset++) {
+		for (let back = 1; back < 14; back++) {
+			const iso = new Date(SCAN + offset * SCAN_MS - back * DAY).toISOString();
+			const time = iso.slice(11, 16).replace(":", "");
+			const slot = slots.get(time) ?? new Map();
+			slot.set(iso.slice(0, 10), Int16Array.from(clear));
+			slots.set(time, slot);
+		}
+	}
+	await Promise.all([...slots].map(([time, slot]) => env.DATASET.put(backgroundKey(time), encodeSlot(slot))));
+	const seeded: HimawariState = { start: SCAN - 20 * DAY, live: SCAN - SCAN_MS, pending: [], failures: {}, incomplete: [] };
+	await writeJson(env.DATASET, STATE_KEY, seeded);
+}
+
+beforeEach(async () => {
+	const { objects } = await env.DATASET.list({ prefix: "himawari/" });
+	if (objects.length > 0) await env.DATASET.delete(objects.map((object) => object.key));
+	await env.DB.batch([
+		env.DB.prepare("DELETE FROM gxps"),
+		env.DB.prepare(
+			"INSERT INTO gxps (site_id, name, type, island, lat, long) VALUES ('ISL', 'Islington', 'ACSTN', 'south', -43.55, 172.48)",
+		),
+	]);
+});
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+describe("readHimawariScans", () => {
+	it("runs from its own cron trigger, from a fortnight before Open-Meteo's outage", async () => {
+		mockBucket();
+		const controller = createScheduledController({ cron: CRONS.himawari, scheduledTime: new Date(SCAN + 27 * MINUTE) });
+		await worker.scheduled(controller, env, createExecutionContext());
+		expect(await state()).toMatchObject({ start: HIMAWARI_START, live: SCAN + SCAN_MS });
+		expect(HIMAWARI_START).toBe(Date.parse("2026-11-05T17:00:00Z"));
+	});
+
+	it("does nothing until the first scan should be there", async () => {
+		const fetch = mockBucket();
+		expect(await run(SCAN + 13 * MINUTE, { start: SCAN })).toMatchObject({ read: 0 });
+		expect(fetch).not.toHaveBeenCalled();
+		expect(await state()).toBeNull();
+	});
+
+	it("reads the newest scan first, then works back through the rest", async () => {
+		const fetch = mockBucket();
+		expect(await run(SCAN + 30 * MINUTE, { start: SCAN - 60 * MINUTE })).toEqual({
+			read: 8,
+			recomputed: 0,
+			live: "2026-12-02T00:10:00.000Z",
+			backlog: null,
+		});
+		expect(scansFetched(fetch)).toEqual(["0010", "0000", "2350", "2340", "2330", "2320", "2310", "2300"]);
+		const day = await dayOf();
+		expect(day.times.map((time) => new Date(time).toISOString().slice(11, 16))).toEqual([
+			"23:10",
+			"23:20",
+			"23:30",
+			"23:40",
+			"23:50",
+			"00:00",
+			"00:10",
+			"00:20",
+		]);
+		expect(Object.keys(day.gxps)).toEqual(["ISL"]);
+		expect(day.gxps.ISL.pixels).toBe(himawariPixels(ISLINGTON));
+		// Too little history yet for a background.
+		expect(day.gxps.ISL.ghi.every((value) => value === null)).toBe(true);
+	});
+
+	it("keeps up with the newest scans every run, before the backlog", async () => {
+		const fetch = mockBucket();
+		await run(SCAN + 30 * MINUTE, { start: SCAN - 2 * DAY, maxScans: 3 });
+		expect(scansFetched(fetch)).toEqual(["0010", "0000", "2350"]);
+		fetch.mockClear();
+		expect(await run(SCAN + 40 * MINUTE, { maxScans: 3 })).toMatchObject({
+			live: "2026-12-02T00:20:00.000Z",
+			backlog: "2026-12-01T23:20:00.000Z",
+		});
+		expect(scansFetched(fetch)).toEqual(["0020", "2340", "2330"]);
+	});
+
+	it("puts scans it has fallen behind on in the backlog, behind the newest", async () => {
+		const fetch = mockBucket();
+		await run(SCAN + 20 * MINUTE, { start: SCAN, maxScans: 1 });
+		fetch.mockClear();
+		// Down for an hour.
+		await run(SCAN + 80 * MINUTE, { maxScans: 5 });
+		expect(scansFetched(fetch)).toEqual(["0040", "0050", "0100", "0030", "0020"]);
+		expect((await state())!.pending).toEqual([[SCAN + SCAN_MS, SCAN + SCAN_MS]]);
+	});
+
+	it("passes over scans while New Zealand's dark without fetching them", async () => {
+		const fetch = mockBucket();
+		// 10pm to 1am in NZ.
+		const start = Date.parse("2026-12-01T09:00:00Z");
+		expect(await run(start + 3 * 60 * MINUTE, { start })).toMatchObject({ read: 0, backlog: null });
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("waits for a new scan that isn't there yet, and passes over an older one", async () => {
+		const fetch = mockBucket((scan) => (scan === SCAN || scan === SCAN - 2 * 60 * MINUTE ? 404 : CLEAR));
+		await run(SCAN + 20 * MINUTE, { start: SCAN - 2 * 60 * MINUTE });
+		expect(scansFetched(fetch)[0]).toBe("0000");
+		expect(scansFetched(fetch).at(-1)).toBe("2200");
+		expect(await state()).toMatchObject({ live: SCAN - SCAN_MS, pending: [] });
+		fetch.mockClear();
+		// After an hour it's missing, and the newest three come first.
+		await run(SCAN + 70 * MINUTE);
+		expect(scansFetched(fetch)).toEqual(["0030", "0040", "0050", "0020", "0010", "0000"]);
+		expect(await state()).toMatchObject({ live: SCAN + 5 * SCAN_MS, pending: [] });
+	});
+
+	it("tries a scan that fails three times, then passes it over", async () => {
+		mockBucket((scan) => (scan === SCAN - SCAN_MS ? 500 : CLEAR));
+		const now = SCAN + 20 * MINUTE;
+		const options = { start: SCAN - 30 * MINUTE };
+		await run(now, options);
+		expect(await state()).toMatchObject({
+			failures: { [SCAN - SCAN_MS]: 1 },
+			pending: [[SCAN - 30 * MINUTE, SCAN - SCAN_MS]],
+		});
+		await run(now, options);
+		expect(await run(now, options)).toMatchObject({ read: 2, backlog: null });
+		expect((await state())!.failures).toEqual({});
+	});
+
+	it("works out each GXP's sunlight over its pixels, against each pixel's background", async () => {
+		await seedHistory();
+		mockBucket();
+		await run(SCAN + 20 * MINUTE);
+		const day = await dayOf();
+		expect(day.times).toEqual([SCAN + LABEL_DELAY_MS]);
+		expect(day.history).toEqual([14]);
+		expect(day.gxps.ISL.ghi).toEqual([expectedGhi(CLEAR)]);
+		// Clear sky, about 1,000 W/m² at 1pm in December.
+		expect(day.gxps.ISL.ghi[0]).toBeGreaterThan(900);
+		expect((await state())!.incomplete).toEqual([]);
+	});
+
+	it("reads cloud as less sunlight", async () => {
+		await seedHistory();
+		mockBucket(() => CLOUDY);
+		await run(SCAN + 20 * MINUTE);
+		const { ghi } = (await dayOf()).gxps.ISL;
+		expect(ghi).toEqual([expectedGhi(CLOUDY)]);
+		// Albedo 0.6 lets through about a third of the clear sky's.
+		expect(ghi[0]! / expectedGhi(CLEAR)).toBeLessThan(0.4);
+	});
+
+	it("works out early readings again once their backgrounds fill in", async () => {
+		mockBucket();
+		// The newest scan first, with no history yet; then two days back, not
+		// yet enough for a reading.
+		await run(SCAN + 20 * MINUTE, { start: SCAN - 2 * DAY, maxScans: 1000 });
+		const noon = (await dayOf()).times.indexOf(SCAN + LABEL_DELAY_MS);
+		expect((await dayOf()).history[noon]).toBe(1);
+		expect((await dayOf()).gxps.ISL.ghi[noon]).toBeNull();
+		expect((await state())!.incomplete).toContain("2026-12-02");
+
+		// Once more days back have been read, it's worked out again.
+		const seeded = (await state())!;
+		await writeJson(env.DATASET, STATE_KEY, { ...seeded, start: SCAN - 5 * DAY, pending: [[SCAN - 5 * DAY, SCAN - 2 * DAY - SCAN_MS]] });
+		await run(SCAN + 20 * MINUTE, { maxScans: 1000 });
+		const today = await dayOf();
+		expect(today.history[noon]).toBe(6);
+		expect(today.gxps.ISL.ghi[noon]).not.toBeNull();
+		// The oldest day's readings had the days after it.
+		expect((await dayOf("2026-11-27")).history[0]).toBe(6);
+	});
+
+	it("keeps a time of day's history for a fortnight and a bit once there's no backlog", async () => {
+		await seedHistory();
+		const slot = decodeSlot(await (await env.DATASET.get(backgroundKey("0000")))!.arrayBuffer());
+		slot.set("2026-11-01", Int16Array.from(KEYS.map(() => 1000)));
+		await env.DATASET.put(backgroundKey("0000"), encodeSlot(slot));
+		mockBucket();
+		await run(SCAN + 20 * MINUTE);
+		const kept = [...decodeSlot(await (await env.DATASET.get(backgroundKey("0000")))!.arrayBuffer()).keys()].sort();
+		expect(kept[0]).toBe("2026-11-19");
+		expect(kept.at(-1)).toBe("2026-12-02");
+	});
+
+	it("adds pixels it hasn't read before after those it has", async () => {
+		await writeJson(env.DATASET, PIXELS_KEY, ["-40.0000,175.0000", KEYS[3]]);
+		mockBucket();
+		await run(SCAN + 20 * MINUTE, { start: SCAN });
+		const registry = (await readJson<string[]>(env.DATASET, PIXELS_KEY))!;
+		expect(registry.slice(0, 2)).toEqual(["-40.0000,175.0000", KEYS[3]]);
+		expect(new Set(registry.slice(2))).toEqual(new Set(KEYS.filter((key) => key !== KEYS[3])));
+		const row = decodeSlot(await (await env.DATASET.get(backgroundKey("0000")))!.arrayBuffer()).get("2026-12-02")!;
+		expect(row[0]).toBe(NO_READING);
+		expect(row[1]).not.toBe(NO_READING);
+	});
+
+	it("doesn't read scans before there are GXPs to read them for", async () => {
+		await env.DB.prepare("DELETE FROM gxps").run();
+		const fetch = mockBucket();
+		expect(await run(SCAN + 30 * MINUTE, { start: SCAN - 30 * MINUTE })).toMatchObject({ read: 0 });
+		expect(fetch).not.toHaveBeenCalled();
+	});
+});
+
+describe("himawariSatellite", () => {
+	it("gives a day's readings at each location, reading 0 at night once it's been read", async () => {
+		await seedHistory();
+		// Read from midnight in NZ.
+		const seeded = (await state())!;
+		await writeJson(env.DATASET, STATE_KEY, { ...seeded, live: Date.parse("2026-12-01T11:00:00Z") - SCAN_MS });
+		mockBucket();
+		const now = new Date(SCAN + 20 * MINUTE);
+		await run(now.getTime(), { maxScans: 1000 });
+
+		const day = (await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now))!;
+		expect(day.times).toHaveLength(144);
+		const at = (iso: string) => day.locations.ISL.ghiWm2[day.times.indexOf(Date.parse(iso))];
+		// 1am in NZ.
+		expect(at("2026-12-01T12:00:00Z")).toBe(0);
+		expect(at("2026-12-02T00:10:00Z")).toBe(expectedGhi(CLEAR));
+		// Not scanned yet.
+		expect(at("2026-12-02T00:20:00Z")).toBeNull();
+		expect(day.pixels.ISL).toBe(himawariPixels(ISLINGTON));
+	});
+
+	it("gives back the day it's given while the readings of it haven't changed", async () => {
+		await seedHistory();
+		mockBucket();
+		const now = new Date(SCAN + 20 * MINUTE);
+		await run(now.getTime());
+		const first = (await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now))!;
+		expect(await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now, { previous: first })).toBe(first);
+
+		const later = new Date(now.getTime() + 10 * MINUTE);
+		await run(later.getTime());
+		const second = (await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", later, { previous: first }))!;
+		expect(second).not.toBe(first);
+		expect(second.himawari).not.toBe(first.himawari);
+	});
+
+	it("only gives a day whose backgrounds are all complete when asked to", async () => {
+		mockBucket();
+		const now = new Date(SCAN + 20 * MINUTE);
+		await run(now.getTime(), { start: SCAN - 4 * DAY, maxScans: 1000 });
+		expect(await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now)).not.toBeNull();
+		expect(await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now, { complete: true })).toBeNull();
+	});
+
+	it("is null for a day with no readings yet, and at a location whose pixels have moved", async () => {
+		mockBucket();
+		const now = new Date(SCAN + 20 * MINUTE);
+		await run(now.getTime(), { start: SCAN - 30 * MINUTE });
+		expect(await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now)).toBeNull();
+		expect(await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-03", now)).toBeNull();
+
+		await seedHistory();
+		await run(now.getTime());
+		const moved = { ...ISLINGTON, pixels: ISLINGTON.pixels.slice(0, 3) };
+		expect(await himawariSatellite(env.DATASET, [moved], "2026-12-02", now)).toBeNull();
+	});
+});

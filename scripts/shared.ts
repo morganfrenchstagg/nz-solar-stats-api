@@ -10,6 +10,7 @@ import {
 	STEP_MS,
 	stepsThrough,
 	TEMPERATURE_MODEL,
+	type Pixel,
 	type WeatherPoints,
 } from "../src/production/blend.ts";
 import { estimateOutputMw, type SolarCapacity } from "../src/production/estimate.ts";
@@ -42,12 +43,23 @@ export type WeatherSource = "satellite" | "forecast";
 
 type Series = Record<string, (number | null)[]> & { time: number[] };
 
+// Where Open-Meteo's forecast and satellite readings are taken.
+export interface SatellitePoints {
+	forecast: { lat: number; long: number };
+	pixels: Pixel[];
+}
+
+// A GXP's points as the API's fallback asks Open-Meteo for them.
+export function openMeteoPoints({ forecast, openMeteoPixels }: WeatherPoints): SatellitePoints {
+	return { forecast, pixels: openMeteoPixels };
+}
+
 // Weather every 10 minutes (STEP_MS) for a GXP or site, a day either side of
 // the range so every period has both ends: the forecast (and always the
 // temperature) at `points.forecast`, and satellite readings averaged over
 // `points.pixels` by their weights, as the API does.
 export async function fetchWeather(
-	points: WeatherPoints,
+	points: SatellitePoints,
 	from: string,
 	to: string,
 	{ source = "satellite" }: { source?: WeatherSource } = {},

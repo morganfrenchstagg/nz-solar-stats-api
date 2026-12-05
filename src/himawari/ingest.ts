@@ -1,0 +1,520 @@
+// Reads Himawari-9's scans of New Zealand from NOAA's copy of JMA's data on
+// AWS (https://registry.opendata.aws/noaa-himawari/) and works out the
+// sunlight across every GXP's people (see retrieval.ts). The full disk is
+// scanned every 10 minutes in 10 segments, of which the 9th covers all of New
+// Zealand; band 2 (green, 1 km) does as well as the 0.5 km red band at a
+// quarter of the size, about 8 MB a scan, bzip2'd. A scan's files land 13–14
+// minutes after it starts, against the half hour or more Open-Meteo's copy of
+// JAXA's irradiance took.
+//
+// Each run reads the newest scans first, so today's readings stay current,
+// then works back through those it hasn't read yet, newest first. A pixel's
+// background is its readings over the fortnight nearest the scan that's been
+// read: the one before it, once the job is up to date, or the one after it,
+// going back. Rows worked out before enough of either had been read are
+// worked out again once it has.
+import { gxpWeatherPoints } from "../production/locations";
+import { himawariPixels, nzDate } from "../production/weather";
+import { bunzip2 } from "./bzip2";
+import { albedo, lineColumn, observedAt, parseSegment, pixelsInBox, type Segment } from "./hsd";
+import {
+	background,
+	BACKGROUND_DAYS,
+	BOX_HALF_DEGREES,
+	type Irradiance,
+	irradiance,
+	normalisedReflectance,
+	sunGeometry,
+} from "./retrieval";
+import {
+	backgroundKey,
+	dealtWith,
+	decodeSlot,
+	encodeSlot,
+	type HimawariState,
+	type IrradianceDay,
+	irradianceKey,
+	LABEL_DELAY_MS,
+	NO_READING,
+	PIXELS_KEY,
+	pixelKey,
+	readJson,
+	REFLECTANCE_SCALE,
+	SCAN_MS,
+	type SlotHistory,
+	STATE_KEY,
+	writeJson,
+} from "./store";
+
+export { SCAN_MS };
+
+const BUCKET_URL = "https://noaa-himawari9.s3.amazonaws.com/AHI-L1b-FLDK";
+// A segment's size decompressed: its header and 11,000 × 1,100 counts.
+const SEGMENT_BYTES = 24_201_523;
+// The first scan read: a fortnight before Open-Meteo's Himawari outage from
+// 20 November 2026, so the backgrounds are ready for it.
+export const HIMAWARI_START = Date.parse("2026-11-05T17:00:00Z");
+const DAY_MS = 24 * 60 * 60 * 1000;
+// When a scan's segment 9 should be there, and when one that isn't (JMA
+// skips two scans a day for housekeeping) is taken as missing.
+const AVAILABLE_AFTER_MS = 14 * 60 * 1000;
+const MISSING_AFTER_MS = 60 * 60 * 1000;
+const MAX_ATTEMPTS = 3;
+// A run reads at most this many of the newest scans: any older ones it has
+// fallen behind on join the backlog.
+const LIVE_SCANS = 3;
+// Each scan takes about a second of CPU to decompress, so a run reads at
+// most this many in all (inside the CPU limit in wrangler.jsonc), and stops
+// starting new ones after RUN_BUDGET_MS.
+const MAX_SCANS_PER_RUN = 60;
+const RUN_BUDGET_MS = 3 * 60 * 1000;
+const MAX_RECOMPUTED_PER_RUN = 300;
+// Scans this far either side of the time of day count towards the background.
+const POOLED_SCANS = 3;
+// A row is worked out again once its background has this many days, the
+// fewest that give it MIN_BACKGROUND_READINGS even when the scans just after
+// it haven't happened yet, and again once it has all BACKGROUND_DAYS.
+const MIN_BACKGROUND_DAYS = 4;
+// A scan is read if the sun's up at any of these, spanning New Zealand, when
+// it's scanned (about nine minutes in).
+const NZ_EXTREMES = [
+	[-34.8, 173.1],
+	[-37.7, 178.5],
+	[-41.3, 174.8],
+	[-46.4, 168.3],
+];
+const NZ_SCANNED_AFTER_MS = 9 * 60 * 1000;
+// Where a scan's time is taken, for the sun's position at every pixel.
+const NZ_MIDDLE = { lat: -41, long: 174 };
+// How long backgrounds keep a day's readings, once the backlog's read.
+const KEEP_DAYS = BACKGROUND_DAYS + 2;
+// Times of day whose history a run holds at once, least recently used
+// written back first: about 280 KB each across 3,000 pixels and the six
+// weeks kept while the backlog's read, inside Workers' 128 MB.
+const MAX_CACHED_SLOTS = 48;
+
+export interface HimawariRun {
+	read: number;
+	recomputed: number;
+	// The newest scan dealt with, and the newest still to read behind it, ISO.
+	live: string | null;
+	backlog: string | null;
+}
+
+// The Himawari job (see CRONS.himawari).
+export async function runHimawariJob(env: Env, now: Date): Promise<HimawariRun> {
+	const run = await readHimawariScans(env, now);
+	console.log(JSON.stringify({ message: "Himawari job finished", ...run }));
+	return run;
+}
+
+// Reads the newest scans, then those still to read, newest first, up to a
+// run's worth, and works out again rows whose backgrounds have filled in.
+// `start` is the first scan, if the job hasn't run before.
+export async function readHimawariScans(
+	env: Env,
+	now: Date,
+	{ start = HIMAWARI_START, maxScans = MAX_SCANS_PER_RUN } = {},
+): Promise<HimawariRun> {
+	const bucket = env.DATASET;
+	const latest = Math.floor((now.getTime() - AVAILABLE_AFTER_MS) / SCAN_MS) * SCAN_MS;
+	let state = await readJson<HimawariState>(bucket, STATE_KEY);
+	if (!state) {
+		if (latest < start) return summary(null, 0, 0);
+		const behind = latest - SCAN_MS;
+		state = { start, live: behind, pending: behind >= start ? [[start, behind]] : [], failures: {}, incomplete: [] };
+	}
+	const gxps = await gxpPixels(env.DB);
+	// Before the capacity job has listed the GXPs there's nothing to read for.
+	if (gxps.length === 0) return summary(state, 0, 0);
+
+	const run = new Run(bucket, state, now, gxps);
+	await run.registerPixels();
+	await run.readLive(latest);
+	await run.flush();
+	await run.readBacklog(maxScans);
+	await run.recompute();
+	await run.flush();
+	await writeJson(bucket, STATE_KEY, state);
+	return summary(state, run.read, run.recomputed);
+}
+
+function summary(state: HimawariState | null, read: number, recomputed: number): HimawariRun {
+	const iso = (time: number) => new Date(time).toISOString();
+	return {
+		read,
+		recomputed,
+		live: state ? iso(state.live) : null,
+		backlog: state?.pending.length ? iso(state.pending[0][1]) : null,
+	};
+}
+
+export function scanUrl(scan: number): string {
+	const iso = new Date(scan).toISOString();
+	const [date, time] = [iso.slice(0, 10).replaceAll("-", ""), iso.slice(11, 16).replace(":", "")];
+	return `${BUCKET_URL}/${date.slice(0, 4)}/${date.slice(4, 6)}/${date.slice(6)}/${time}/HS_H09_${date}_${time}_B02_FLDK_R10_S0910.DAT.bz2`;
+}
+
+function isDaylight(scan: number): boolean {
+	return NZ_EXTREMES.some(([lat, long]) => sunGeometry(scan + NZ_SCANNED_AFTER_MS, lat, long).cosZenith > 0.03);
+}
+
+interface GxpPixels {
+	id: string;
+	// As stored with its readings (see himawariPixels).
+	takenAt: string;
+	pixels: { lat: number; long: number; weight: number }[];
+}
+
+// Every GXP's pixels: where its people are, or around its substation.
+async function gxpPixels(db: D1Database): Promise<GxpPixels[]> {
+	const { results } = await db
+		.prepare("SELECT site_id AS gxp, lat, long FROM gxps ORDER BY site_id")
+		.all<{ gxp: string; lat: number; long: number }>();
+	return results.map(({ gxp, lat, long }) => {
+		const location = { id: gxp, ...gxpWeatherPoints(gxp, { lat, long }, Infinity) };
+		return { id: gxp, takenAt: himawariPixels(location), pixels: location.pixels };
+	});
+}
+
+type Outcome = "dealt with" | "stop";
+
+class Run {
+	read = 0;
+	recomputed = 0;
+	private readonly bucket: R2Bucket;
+	private readonly state: HimawariState;
+	private readonly now: Date;
+	private readonly started = Date.now();
+	private readonly gxps: (GxpPixels & { indices: number[] })[] = [];
+	// Every pixel the GXPs have, once each, by where it is in the stored order.
+	private points: { lat: number; long: number; index: number }[] = [];
+	private registryLength = 0;
+	private readonly slots = new Map<string, SlotHistory>();
+	private readonly days = new Map<string, IrradianceDay>();
+	private readonly dirtySlots = new Set<string>();
+	private readonly dirtyDays = new Set<string>();
+	private boxes: { projection: string; pixels: number[][] } | null = null;
+	private readonly scratch = new Float64Array((2 * POOLED_SCANS + 1) * BACKGROUND_DAYS);
+
+	constructor(bucket: R2Bucket, state: HimawariState, now: Date, gxps: GxpPixels[]) {
+		this.bucket = bucket;
+		this.state = state;
+		this.now = now;
+		this.gxps = gxps.map((gxp) => ({ ...gxp, indices: [] }));
+	}
+
+	// Gives any pixel not read before its place at the end of the stored order.
+	async registerPixels(): Promise<void> {
+		const registry = (await readJson<string[]>(this.bucket, PIXELS_KEY)) ?? [];
+		const known = registry.length;
+		const index = new Map(registry.map((key, i) => [key, i]));
+		const points = new Map<string, { lat: number; long: number; index: number }>();
+		for (const gxp of this.gxps) {
+			for (const pixel of gxp.pixels) {
+				const key = pixelKey(pixel);
+				if (!index.has(key)) {
+					index.set(key, registry.length);
+					registry.push(key);
+				}
+				gxp.indices.push(index.get(key)!);
+				if (!points.has(key)) points.set(key, { lat: pixel.lat, long: pixel.long, index: index.get(key)! });
+			}
+		}
+		this.points = [...points.values()];
+		this.registryLength = registry.length;
+		if (registry.length > known) await writeJson(this.bucket, PIXELS_KEY, registry);
+	}
+
+	// The newest scans, oldest of them first; any older ones the job has fallen
+	// behind on join the backlog.
+	async readLive(latest: number): Promise<void> {
+		const { state } = this;
+		if (state.live >= latest) return;
+		const first = latest - (LIVE_SCANS - 1) * SCAN_MS;
+		if (state.live + SCAN_MS < first) {
+			state.pending.unshift([Math.max(state.live + SCAN_MS, state.start), first - SCAN_MS]);
+			state.live = first - SCAN_MS;
+		}
+		for (let scan = state.live + SCAN_MS; scan <= latest; scan += SCAN_MS) {
+			if ((await this.deal(scan)) === "stop") break;
+			state.live = scan;
+		}
+	}
+
+	// The backlog, newest first.
+	async readBacklog(maxScans: number): Promise<void> {
+		const { pending } = this.state;
+		while (pending.length > 0 && this.read < maxScans && Date.now() - this.started < RUN_BUDGET_MS) {
+			const range = pending[0];
+			if ((await this.deal(range[1])) === "stop") break;
+			range[1] -= SCAN_MS;
+			if (range[1] < range[0]) pending.shift();
+		}
+	}
+
+	// Works out again, newest first, rows whose backgrounds have filled in
+	// enough since: to MIN_BACKGROUND_DAYS, or all BACKGROUND_DAYS.
+	async recompute(): Promise<void> {
+		const { state } = this;
+		for (const date of [...state.incomplete].sort().reverse()) {
+			const day = await this.day(date);
+			let short = false;
+			for (let row = 0; row < day.times.length; row++) {
+				if (day.history[row] >= BACKGROUND_DAYS) continue;
+				const days = this.backgroundDays(day.times[row] - LABEL_DELAY_MS).length;
+				const due =
+					(day.history[row] < MIN_BACKGROUND_DAYS && days >= MIN_BACKGROUND_DAYS) || days >= BACKGROUND_DAYS;
+				if (due && this.recomputed < MAX_RECOMPUTED_PER_RUN) {
+					await this.workOut(date, row);
+					this.recomputed++;
+				}
+				if (day.history[row] < BACKGROUND_DAYS) short = true;
+			}
+			if (!short) state.incomplete = state.incomplete.filter((incomplete) => incomplete !== date);
+		}
+	}
+
+	async flush(): Promise<void> {
+		await Promise.all([
+			...[...this.dirtySlots].map((time) => this.writeSlot(time, this.slots.get(time)!)),
+			...[...this.dirtyDays].map((date) => {
+				const day = this.days.get(date)!;
+				day.revision++;
+				return writeJson(this.bucket, irradianceKey(date), day);
+			}),
+		]);
+		this.dirtySlots.clear();
+		this.dirtyDays.clear();
+	}
+
+	// Writes a time of day's history, without the days no background needs:
+	// those more than a fortnight and a bit before anything still to read.
+	private async writeSlot(time: string, history: SlotHistory): Promise<void> {
+		const { state } = this;
+		const oldest = Math.min(state.live, ...state.pending.map(([from]) => from));
+		const keepFrom = utcDate(oldest - KEEP_DAYS * DAY_MS);
+		for (const date of history.keys()) if (date < keepFrom) history.delete(date);
+		await this.bucket.put(backgroundKey(time), encodeSlot(history));
+	}
+
+	// Reads a scan, unless it's dark. "stop" leaves it for the next run.
+	private async deal(scan: number): Promise<Outcome> {
+		if (!isDaylight(scan)) return "dealt with";
+		const outcome = await this.readScan(scan);
+		if (outcome === "wait") return "stop";
+		const key = String(scan);
+		if (outcome === "failed") {
+			const failures = (this.state.failures[key] ?? 0) + 1;
+			if (failures < MAX_ATTEMPTS) {
+				this.state.failures[key] = failures;
+				return "stop";
+			}
+			console.warn(`Gave up on Himawari's ${new Date(scan).toISOString()} scan`);
+		}
+		delete this.state.failures[key];
+		return "dealt with";
+	}
+
+	private async readScan(scan: number): Promise<"read" | "missing" | "wait" | "failed"> {
+		const when = new Date(scan).toISOString();
+		let res: Response;
+		try {
+			res = await fetch(scanUrl(scan));
+		} catch (error) {
+			console.warn(`Couldn't fetch Himawari's ${when} scan: ${(error as Error).message}`);
+			return "failed";
+		}
+		if (res.status === 404 || res.status === 403) {
+			// S3 says 403 for a missing key when listing isn't allowed.
+			await res.body?.cancel();
+			return this.now.getTime() - scan < MISSING_AFTER_MS ? "wait" : "missing";
+		}
+		if (!res.ok) {
+			await res.body?.cancel();
+			console.warn(`Himawari's ${when} scan: ${res.status}`);
+			return "failed";
+		}
+		try {
+			const segment = parseSegment(bunzip2(new Uint8Array(await res.arrayBuffer()), SEGMENT_BYTES));
+			await this.addScan(scan, segment);
+			this.read++;
+			return "read";
+		} catch (error) {
+			console.warn(`Couldn't read Himawari's ${when} scan: ${(error as Error).message}`);
+			return "failed";
+		}
+	}
+
+	// Keeps a scan's reflectance at every pixel, and works out its sunlight.
+	private async addScan(scan: number, segment: Segment): Promise<void> {
+		const boxes = this.boxesFor(segment);
+		const observed = observedAt(segment, lineColumn(segment, NZ_MIDDLE.lat, NZ_MIDDLE.long).line);
+		const row = new Int16Array(this.registryLength).fill(NO_READING);
+		this.points.forEach((point, i) => {
+			let total = 0;
+			let count = 0;
+			for (const position of boxes[i]) {
+				const value = albedo(segment, Math.floor(position / segment.columns), position % segment.columns);
+				if (value === null) continue;
+				total += value;
+				count++;
+			}
+			const reflectance = count === 0 ? null : normalisedReflectance(total / count, sunGeometry(observed, point.lat, point.long));
+			if (reflectance !== null) row[point.index] = Math.min(Math.round(reflectance * REFLECTANCE_SCALE), 32767);
+		});
+		(await this.slot(utcTime(scan))).set(utcDate(scan), row);
+		this.dirtySlots.add(utcTime(scan));
+
+		const label = scan + LABEL_DELAY_MS;
+		const date = nzDate(new Date(label));
+		const day = await this.day(date);
+		let at = day.times.indexOf(label);
+		if (at === -1) {
+			at = day.times.findIndex((time) => time > label);
+			if (at === -1) at = day.times.length;
+			day.times.splice(at, 0, label);
+			day.observed.splice(at, 0, observed);
+			day.history.splice(at, 0, 0);
+			for (const readings of Object.values(day.gxps)) {
+				for (const values of [readings.ghi, readings.dni, readings.dhi]) values.splice(at, 0, null);
+			}
+		}
+		day.observed[at] = observed;
+		await this.workOut(date, at);
+	}
+
+	// A row's sunlight at every pixel, averaged over each GXP's.
+	private async workOut(date: string, row: number): Promise<void> {
+		const day = await this.day(date);
+		const scan = day.times[row] - LABEL_DELAY_MS;
+		const days = this.backgroundDays(scan);
+		const history: Int16Array[] = [];
+		for (const back of days) {
+			for (let offset = -POOLED_SCANS; offset <= POOLED_SCANS; offset++) {
+				const time = scan + offset * SCAN_MS - back * DAY_MS;
+				const values = (await this.slot(utcTime(time))).get(utcDate(time));
+				if (values) history.push(values);
+			}
+		}
+		const own = (await this.slot(utcTime(scan))).get(utcDate(scan));
+		const readings = new Map<number, Irradiance | null>();
+		for (const point of this.points) {
+			const reflectance = own?.[point.index];
+			let reading: Irradiance | null = null;
+			if (reflectance !== undefined && reflectance !== NO_READING) {
+				let count = 0;
+				for (const values of history) {
+					const value = values[point.index];
+					if (value !== undefined && value !== NO_READING) this.scratch[count++] = value;
+				}
+				const base = background(this.scratch, count);
+				if (base !== null) {
+					const sun = sunGeometry(day.observed[row], point.lat, point.long);
+					reading = irradiance(reflectance / REFLECTANCE_SCALE, base / REFLECTANCE_SCALE, sun);
+				}
+			}
+			readings.set(point.index, reading);
+		}
+
+		for (const gxp of this.gxps) {
+			let stored = day.gxps[gxp.id];
+			if (!stored || stored.pixels !== gxp.takenAt) {
+				// New, or its pixels have moved: none of its readings so far count.
+				const empty = () => day.times.map(() => null);
+				stored = day.gxps[gxp.id] = { pixels: gxp.takenAt, ghi: empty(), dni: empty(), dhi: empty() };
+			}
+			let weight = 0;
+			const sums = { ghiWm2: 0, dniWm2: 0, dhiWm2: 0 };
+			gxp.indices.forEach((index, i) => {
+				const reading = readings.get(index);
+				if (!reading) return;
+				const pixelWeight = gxp.pixels[i].weight;
+				weight += pixelWeight;
+				sums.ghiWm2 += reading.ghiWm2 * pixelWeight;
+				sums.dniWm2 += reading.dniWm2 * pixelWeight;
+				sums.dhiWm2 += reading.dhiWm2 * pixelWeight;
+			});
+			stored.ghi[row] = weight === 0 ? null : Math.round(sums.ghiWm2 / weight);
+			stored.dni[row] = weight === 0 ? null : Math.round(sums.dniWm2 / weight);
+			stored.dhi[row] = weight === 0 ? null : Math.round(sums.dhiWm2 / weight);
+		}
+		day.history[row] = days.length;
+		if (days.length < BACKGROUND_DAYS && !this.state.incomplete.includes(date)) this.state.incomplete.push(date);
+		this.dirtyDays.add(date);
+	}
+
+	// The days (back from the scan, so negative is after it) whose scans
+	// count towards its background: the BACKGROUND_DAYS nearest it that have
+	// been dealt with, earlier ones first where they're as near.
+	private backgroundDays(scan: number): number[] {
+		const days = [0];
+		for (let back = 1; back < BACKGROUND_DAYS && days.length < BACKGROUND_DAYS; back++) {
+			for (const day of [back, -back]) {
+				if (days.length < BACKGROUND_DAYS && dealtWith(this.state, scan - day * DAY_MS)) days.push(day);
+			}
+		}
+		return days;
+	}
+
+	private boxesFor(segment: Segment): number[][] {
+		const projection = [
+			segment.subLongitude,
+			segment.columnFactor,
+			segment.lineFactor,
+			segment.columnOffset,
+			segment.lineOffset,
+			segment.firstLine,
+			segment.columns,
+		].join();
+		if (this.boxes?.projection !== projection) {
+			this.boxes = {
+				projection,
+				pixels: this.points.map((point) => pixelsInBox(segment, point.lat, point.long, BOX_HALF_DEGREES)),
+			};
+		}
+		return this.boxes.pixels;
+	}
+
+	private async slot(time: string): Promise<SlotHistory> {
+		let history = this.slots.get(time);
+		if (history) {
+			// Most recently used last.
+			this.slots.delete(time);
+			this.slots.set(time, history);
+			return history;
+		}
+		const object = await this.bucket.get(backgroundKey(time));
+		history = object ? decodeSlot(await object.arrayBuffer()) : new Map();
+		this.slots.set(time, history);
+		while (this.slots.size > MAX_CACHED_SLOTS) {
+			const [oldest, evicted] = this.slots.entries().next().value!;
+			this.slots.delete(oldest);
+			if (this.dirtySlots.delete(oldest)) await this.writeSlot(oldest, evicted);
+		}
+		return history;
+	}
+
+	private async day(date: string): Promise<IrradianceDay> {
+		let day = this.days.get(date);
+		if (!day) {
+			day = (await readJson<IrradianceDay>(this.bucket, irradianceKey(date))) ?? {
+				revision: 0,
+				times: [],
+				observed: [],
+				history: [],
+				gxps: {},
+			};
+			this.days.set(date, day);
+		}
+		return day;
+	}
+}
+
+function utcDate(time: number): string {
+	return new Date(time).toISOString().slice(0, 10);
+}
+
+function utcTime(time: number): string {
+	return new Date(time).toISOString().slice(11, 16).replace(":", "");
+}

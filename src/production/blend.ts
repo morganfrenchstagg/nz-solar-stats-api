@@ -3,11 +3,13 @@
 // backtest scripts can run this under Node too.
 import { sunAt } from "./solar.ts";
 
-// GXPs at least this big average up to five satellite pixels, so the estimate
-// reflects the area their rooftops spread over; smaller GXPs use one, to save
-// Open-Meteo calls. Open-Meteo's bounding_box would average a whole area, but
-// it isn't supported for Himawari.
+// Open-Meteo's copy of JAXA's irradiance, when it stands in for Himawari's
+// scans, is asked for at a GXP's five most-populated pixels if it's at least
+// this big, and at its most-populated one otherwise, to save calls.
+// Open-Meteo's bounding_box would average a whole area, but it isn't
+// supported for Himawari.
 export const MULTI_PIXEL_MIN_MW = 5;
+export const OPEN_METEO_PIXELS = 5;
 
 export interface Pixel {
 	lat: number;
@@ -16,7 +18,8 @@ export interface Pixel {
 }
 
 // Where a GXP's customers are, from scripts/gxp-locations.ts: its population
-// centre and most-populated pixels as [lat, long, share of its people].
+// centre and the most-populated pixels that hold 90% of its people, as [lat,
+// long, share of its people], most-populated first.
 export interface GxpLocation {
 	population: number;
 	centre: number[];
@@ -25,27 +28,30 @@ export interface GxpLocation {
 
 export interface WeatherPoints {
 	forecast: { lat: number; long: number };
+	// Where Himawari's scans are read, each pixel weighted by its people.
 	pixels: Pixel[];
+	// The few of them Open-Meteo is asked for (see MULTI_PIXEL_MIN_MW).
+	openMeteoPixels: Pixel[];
 }
 
 // Where to take a GXP's weather: the forecast at its population centre, and
-// the satellite at its most-populated pixels, weighted by population. Without
-// a population location, at and around its substation.
+// the satellite at the pixels its people are in, weighted by population.
+// Without a population location, at and around its substation.
 export function weatherPoints(
 	substation: { lat: number; long: number },
 	location: GxpLocation | undefined,
 	capacityMw: number,
 ): WeatherPoints {
+	const openMeteoCount = capacityMw >= MULTI_PIXEL_MIN_MW ? OPEN_METEO_PIXELS : 1;
 	if (!location) {
-		return {
-			forecast: substation,
-			pixels: pixelsAround(substation.lat, substation.long, capacityMw).map((pixel) => ({ ...pixel, weight: 1 })),
-		};
+		const pixels = pixelsAround(substation.lat, substation.long).map((pixel) => ({ ...pixel, weight: 1 }));
+		return { forecast: substation, pixels, openMeteoPixels: pixels.slice(0, openMeteoCount) };
 	}
 	const pixels = location.pixels.map(([lat, long, weight]) => ({ lat, long, weight }));
 	return {
 		forecast: { lat: location.centre[0], long: location.centre[1] },
-		pixels: capacityMw >= MULTI_PIXEL_MIN_MW ? pixels : pixels.slice(0, 1),
+		pixels,
+		openMeteoPixels: pixels.slice(0, openMeteoCount),
 	};
 }
 
@@ -129,9 +135,8 @@ export function meanOfModels(series: Record<string, (number | null)[]>, variable
 	return models[0][0].map((_, i) => models.reduce((total, [values, level]) => total + values[i] / level, 0) / models.length);
 }
 
-export function pixelsAround(lat: number, long: number, capacityMw: number): { lat: number; long: number }[] {
-	const offsets = capacityMw >= MULTI_PIXEL_MIN_MW ? PIXEL_OFFSETS : PIXEL_OFFSETS.slice(0, 1);
-	return offsets.map(([dLat, dLong]) => ({ lat: lat + dLat, long: long + dLong }));
+export function pixelsAround(lat: number, long: number): { lat: number; long: number }[] {
+	return PIXEL_OFFSETS.map(([dLat, dLong]) => ({ lat: lat + dLat, long: long + dLong }));
 }
 
 // The weighted mean of the pixels with a reading at each instant, or null if

@@ -2,9 +2,11 @@ import { createExecutionContext, createScheduledController, env } from "cloudfla
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/index";
 import gxpLocations from "../../src/production/gxpLocations.json";
+import { type HimawariState, type IrradianceDay, irradianceKey, STATE_KEY, writeJson } from "../../src/himawari/store";
 import { FORECAST_MODELS, SKY_FACTORS } from "../../src/production/blend";
 import { estimateDay, estimateKey, NoCapacityError, runProductionJob } from "../../src/production/job";
-import { nzDate, WeatherFetchError, WeatherUnavailableError } from "../../src/production/weather";
+import { gxpWeatherPoints } from "../../src/production/locations";
+import { himawariPixels, nzDate, WeatherFetchError, WeatherUnavailableError } from "../../src/production/weather";
 
 const ISLINGTON_LAT = -43.5;
 // 2pm on Monday 26 October in NZ.
@@ -141,7 +143,7 @@ function pixelFetch(fetch: ReturnType<typeof mockOpenMeteo>): URLSearchParams {
 // A day's estimate, made at the mocked time, today's by default.
 function estimate(date?: string): Promise<any> {
 	const now = new Date();
-	return estimateDay(env.DB, date ?? nzDate(now), now);
+	return estimateDay(env.DB, env.DATASET, date ?? nzDate(now), now);
 }
 
 async function stored(date: string) {
@@ -204,7 +206,7 @@ describe("estimateDay", () => {
 		expect(result).toMatchObject({
 			date: "2026-10-26",
 			capacityMonthEnd: "2026-09-30",
-			attribution: `Weather data by Open-Meteo.com (CC BY 4.0); satellite data from JMA/JAXA Himawari; population from ${gxpLocations.source}`,
+			attribution: `Weather data by Open-Meteo.com (CC BY 4.0); satellite data from JMA's Himawari via NOAA Open Data Dissemination, and JAXA; population from ${gxpLocations.source}`,
 			// 58.787 MW of rooftops under 1000 W/m² of overcast at 25 °C
 			total: { distributedMw: 83.561, productionMw: 49.414 },
 		});
@@ -365,13 +367,13 @@ describe("estimateDay", () => {
 		expect(result.profileTimes[0]).toBe("2026-10-25T11:00:00.000Z");
 	});
 
-	it("reads the satellite at each GXP's five most-populated pixels when it's 5 MW or more", async () => {
+	it("asks Open-Meteo for each GXP's five most-populated pixels when it's 5 MW or more", async () => {
 		const fetch = mockOpenMeteo();
 		await estimate();
 
 		const latitudes = pixelFetch(fetch).get("latitude")!.split(",");
 		expect(latitudes).toEqual(
-			[...gxpLocations.gxps.ISL.pixels, ...gxpLocations.gxps.ASB.pixels].map(([lat]) => lat.toFixed(4)),
+			[...gxpLocations.gxps.ISL.pixels.slice(0, 5), ...gxpLocations.gxps.ASB.pixels.slice(0, 5)].map(([lat]) => lat.toFixed(4)),
 		);
 	});
 
@@ -398,7 +400,7 @@ describe("estimateDay", () => {
 		const asked = params.get("latitude")!.split(",").map((lat, i) => `${lat},${longs[i]}`);
 		const locations: Record<string, { pixels: number[][] }> = gxpLocations.gxps;
 		const wanted = ["ISL", "ASB", "BRY", "KAI"].flatMap((gxp) =>
-			locations[gxp].pixels.map(([lat, long]) => `${lat.toFixed(4)},${long.toFixed(4)}`),
+			locations[gxp].pixels.slice(0, 5).map(([lat, long]) => `${lat.toFixed(4)},${long.toFixed(4)}`),
 		);
 		expect(satelliteCalls(fetch).fetches).toBe(1);
 		expect(asked).toHaveLength(19);
@@ -409,6 +411,44 @@ describe("estimateDay", () => {
 		expect(outputs).toMatchObject({ ISL: 0, ASB: 0 });
 		expect(outputs.BRY).toBeGreaterThan(0);
 		expect(outputs.KAI).toBeGreaterThan(0);
+	});
+
+	it("takes the satellite's readings from Himawari's scans when it has them, rather than from Open-Meteo", async () => {
+		const fetch = mockOpenMeteo();
+		const fromOpenMeteo = await estimate();
+		await env.DB.prepare("DELETE FROM satellite_irradiance").run();
+		fetch.mockClear();
+
+		// The same readings, worked out from the scans up to the one starting
+		// 40 minutes ago, as Open-Meteo's arrive 30 minutes after they're taken.
+		const times: number[] = [];
+		for (let time = Date.parse("2026-10-25T11:00:00Z"); time <= NOW - 30 * MINUTE; time += 10 * MINUTE) times.push(time);
+		const readings = (gxp: string, substation: { lat: number; long: number }, value: number) => ({
+			pixels: himawariPixels({ id: gxp, ...gxpWeatherPoints(gxp, substation, Infinity) }),
+			ghi: times.map(() => value),
+			dni: times.map(() => 0),
+			dhi: times.map(() => value),
+		});
+		const day: IrradianceDay = {
+			revision: 1,
+			times,
+			observed: times,
+			history: times.map(() => 14),
+			gxps: {
+				ISL: readings("ISL", { lat: ISLINGTON_LAT, long: 172.5 }, 1000),
+				ASB: readings("ASB", { lat: -43.9, long: 171.8 }, 0),
+			},
+		};
+		await writeJson(env.DATASET, irradianceKey("2026-10-26"), day);
+		const state: HimawariState = { start: times[0], live: NOW - 40 * MINUTE, pending: [], failures: {}, incomplete: [] };
+		await writeJson(env.DATASET, STATE_KEY, state);
+
+		const fromScans = await estimate();
+		expect(callsTo(fetch, SATELLITE)).toHaveLength(0);
+		expect(fromScans.observedUntil).toBe(fromOpenMeteo.observedUntil);
+		expect(fromScans.gxps.map((gxp: any) => gxp.productionMw)).toEqual(fromOpenMeteo.gxps.map((gxp: any) => gxp.productionMw));
+		const stored = await env.DB.prepare("SELECT data FROM satellite_irradiance WHERE nz_date = '2026-10-26'").first<string>("data");
+		expect(JSON.parse(stored!).times).toHaveLength(144);
 	});
 
 	it("falls back to the forecast when the satellite fails", async () => {

@@ -18,6 +18,11 @@
 		// deploy starts with nothing cached.
 		"enabled": true
 	},
+	// The Himawari job decompresses about a second's worth of scan each, up to
+	// 60 a run while it works through the backlog (src/himawari/ingest.ts).
+	"limits": {
+		"cpu_ms": 120000
+	},
 	"triggers": {
 		// Daily at 6–7am NZ time, refreshing GXP solar capacity from EMI;
 		// every 10 minutes, estimating solar output into DATASET; five minutes
@@ -27,7 +32,7 @@
 		// fortnight of past weather to backfill from. src/schedule.ts has the
 		// same strings, to tell them apart by and to cache responses until the
 		// next one storing their data.
-		"crons": ["0 18 * * *", "*/10 * * * *", "5,15,25,35,45,55 * * * *", "35 10,14 * * *"]
+		"crons": ["0 18 * * *", "*/10 * * * *", "7,17,27,37,47,57 * * * *", "5,15,25,35,45,55 * * * *", "35 10,14 * * *"]
 	},
 	"vars": {
 		// Rānui solar farm's Node-RED dashboard, host:port, whose readings

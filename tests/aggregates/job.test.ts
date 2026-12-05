@@ -3,13 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runWeatherArchiveJob } from "../../src/aggregates/archive";
 import { runAggregateJob } from "../../src/aggregates/job";
 import { archivedWeatherKey, energyKey, tenMinuteKey } from "../../src/aggregates/store";
+import { type HimawariState, type IrradianceDay, irradianceKey, STATE_KEY, writeJson } from "../../src/himawari/store";
 import worker from "../../src/index";
 import { FORECAST_MODELS, SKY_FACTORS } from "../../src/production/blend";
 import { ROOFTOP, round } from "../../src/production/estimate";
 import type { HttpRequest } from "../../src/production/dashboard";
 import { estimateKey, runProductionJob } from "../../src/production/job";
+import { gxpWeatherPoints } from "../../src/production/locations";
 import { RANUI, storeRanuiReadings } from "../../src/production/ranui";
-import { nzDate } from "../../src/production/weather";
+import { himawariPixels, nzDate } from "../../src/production/weather";
 
 // 2pm on Monday 26 October in NZ. ERA5 is five days behind, so the archive
 // is asked for days up to the 20th.
@@ -280,6 +282,50 @@ describe("runWeatherArchiveJob", () => {
 		expect([weather.forecast.model, weather.satellite]).toEqual(["era5_seamless", null]);
 		expect((await days()).every((day: any) => day.weather_unavailable_at === "2026-10-26T01:00:00.000Z")).toBe(true);
 		expect((await runWeatherArchiveJob(env, new Date()))[0]).toBe("2026-09-23");
+	});
+
+	it("takes a day's satellite readings from Himawari's scans where they cover it", async () => {
+		mockOpenMeteo({ satelliteUntil: 0 });
+		// The scans' readings of the 20th, from 6am to 8pm (Islington under 1000
+		// W/m² of overcast), each on a full fortnight's background, and the
+		// job past the end of the day.
+		const times: number[] = [];
+		for (let time = Date.parse("2026-10-20T06:00:00+13:00"); time <= Date.parse("2026-10-20T20:00:00+13:00"); time += 600000) {
+			times.push(time);
+		}
+		const readings = (gxp: string, substation: { lat: number; long: number }, value: number) => ({
+			pixels: himawariPixels({ id: gxp, ...gxpWeatherPoints(gxp, substation, Infinity) }),
+			ghi: times.map(() => value),
+			dni: times.map(() => 0),
+			dhi: times.map(() => value),
+		});
+		const day: IrradianceDay = {
+			revision: 1,
+			times,
+			observed: times,
+			history: times.map(() => 14),
+			gxps: {
+				ISL: readings("ISL", { lat: ISLINGTON_LAT, long: 172.5 }, 1000),
+				ASB: readings("ASB", { lat: -43.9, long: 171.8 }, 0),
+			},
+		};
+		await writeJson(env.DATASET, irradianceKey("2026-10-20"), day);
+		const state: HimawariState = {
+			start: Date.parse("2026-10-01T00:00:00Z"),
+			live: Date.parse("2026-10-21T01:00:00+13:00"),
+			pending: [],
+			failures: {},
+			incomplete: [],
+		};
+		await writeJson(env.DATASET, STATE_KEY, state);
+
+		expect(await runWeatherArchiveJob(env, new Date())).toContain("2026-10-20");
+		const weather = await stored(archivedWeatherKey("2026-10-20"));
+		expect(weather.forecast.model).toBe("era5_seamless");
+		const noon = weather.satellite.times.indexOf(Date.parse("2026-10-20T12:00:00+13:00"));
+		expect([weather.satellite.locations.ISL.ghiWm2[noon], weather.satellite.locations.ASB.ghiWm2[noon]]).toEqual([1000, 0]);
+		const unavailable = Object.fromEntries((await days()).map((day: any) => [day.nz_date, day.weather_unavailable_at]));
+		expect([unavailable["2026-10-19"], unavailable["2026-10-20"]]).toEqual(["2026-10-26T01:00:00.000Z", null]);
 	});
 
 	it("fails without storing anything when the satellite sends nothing for days too old to ask again", async () => {

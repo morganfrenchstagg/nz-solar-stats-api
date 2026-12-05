@@ -8,6 +8,7 @@ describe("nextRun", () => {
 		[CRONS.production, "2026-10-26T01:03:20Z", "2026-10-26T01:10:00Z"],
 		[CRONS.production, "2026-10-26T23:55:00Z", "2026-10-27T00:00:00Z"],
 		[CRONS.aggregate, "2026-10-26T01:55:30Z", "2026-10-26T02:05:00Z"],
+		[CRONS.himawari, "2026-10-26T01:10:00Z", "2026-10-26T01:17:00Z"],
 		[CRONS.capacity, "2026-10-26T01:00:00Z", "2026-10-26T18:00:00Z"],
 		[CRONS.weatherArchive, "2026-10-26T11:00:00Z", "2026-10-26T14:35:00Z"],
 		[CRONS.weatherArchive, "2026-10-26T14:40:00Z", "2026-10-27T10:35:00Z"],

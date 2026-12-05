@@ -7,8 +7,8 @@
 // distributed solar: a stand-in for the real supply areas, which aren't
 // published. Hexagons far from every GXP, on the Chathams, Kermadecs and
 // subantarctic islands, are off the national grid and left out. For each GXP
-// this writes the population-weighted centre and its
-// most-populated satellite pixels (with their share of its people) to
+// this writes the population-weighted centre and the most-populated
+// satellite pixels that hold most of its people (with their share of them) to
 // src/production/gxpLocations.json. Rerun it when GXPs change.
 //
 // Options: --api <url> for the GXP list (default http://localhost:8787, the
@@ -27,8 +27,11 @@ const KONTUR_URL =
 const OUT = new URL("../src/production/gxpLocations.json", import.meta.url);
 // Himawari's grid: population is binned into satellite pixels this size.
 const PIXEL_DEGREES = 0.05;
-// The most any GXP averages, matching the API's pixel budget.
-const PIXELS_PER_GXP = 5;
+// Each GXP's pixels: its most-populated, until they hold this share of its
+// people (and at least the five Open-Meteo can be asked for). Himawari's
+// scans are read at all of them.
+const PEOPLE_COVERED = 0.9;
+const MIN_PIXELS = 5;
 // The main islands' most remote people (around Cape Reinga) are within 150 km
 // of a GXP; the closest of the far-flung islands, the Aucklands, is 480 km
 // from one.
@@ -118,12 +121,18 @@ for (const [gxp, members] of [...assigned].sort(([a], [b]) => a.localeCompare(b)
 			round(members.reduce((sum, h) => sum + h.lat * h.population, 0) / population, 4),
 			round(members.reduce((sum, h) => sum + h.long * h.population, 0) / population, 4),
 		],
-		// [lat, long, share of the GXP's people]
-		pixels: [...pixels.values()]
-			.sort((a, b) => b.population - a.population)
-			.slice(0, PIXELS_PER_GXP)
-			.map((pixel) => [round(pixel.lat, 4), round(pixel.long, 4), round(pixel.population / population, 3)]),
+		// [lat, long, share of the GXP's people], most-populated first
+		pixels: mostPopulated([...pixels.values()], population)
+			.map((pixel) => [round(pixel.lat, 4), round(pixel.long, 4), round(pixel.population / population, 3)])
+			.filter(([, , share]) => share > 0),
 	};
+}
+
+function mostPopulated<T extends { population: number }>(pixels: T[], population: number): T[] {
+	const sorted = pixels.sort((a, b) => b.population - a.population);
+	let covered = 0;
+	const kept = sorted.findIndex((pixel, i) => (covered += pixel.population) >= PEOPLE_COVERED * population && i + 1 >= MIN_PIXELS);
+	return kept === -1 ? sorted : sorted.slice(0, kept + 1);
 }
 
 // One GXP a line, so regenerating gives readable diffs.
