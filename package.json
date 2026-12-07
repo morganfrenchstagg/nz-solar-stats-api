@@ -22,6 +22,7 @@
 		"backtest:himawari": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/backtest-himawari.ts",
 		"backtest:pvoutput": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env scripts/backtest-pvoutput.ts",
 		"cf-typegen": "wrangler types",
+		"pvoutput-status": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --env-file-if-exists=.env scripts/pvoutput-status.ts",
 		"himawari-scans": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/himawari-scans.ts",
 		"gxp-locations": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/gxp-locations.ts",
 		"deploy": "wrangler deploy",

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bunzip2 } from "../../src/himawari/bzip2";
 import { albedo, lineColumn, observedAt, parseSegment } from "../../src/himawari/hsd";
 import { HIMAWARI_START, readHimawariScans, SCAN_MS } from "../../src/himawari/ingest";
+import { SUB_LONGITUDE_DEG, scatteringAngle, viewGeometry } from "../../src/himawari/parallax";
 import { irradiance, normalisedReflectance, sunGeometry } from "../../src/himawari/retrieval";
 import {
 	backgroundKey,
@@ -68,7 +69,8 @@ function reflectances(file: Uint8Array) {
 	return ISLINGTON.pixels.map(({ lat, long }) => {
 		const sun = sunGeometry(observed, lat, long);
 		const reflectance = normalisedReflectance(albedo(segment, 75, 100)!, sun)!;
-		return { sun, stored: Math.round(reflectance * REFLECTANCE_SCALE) };
+		const scattering = scatteringAngle(viewGeometry(lat, long, SUB_LONGITUDE_DEG), observed, lat, long);
+		return { sun, scattering, stored: Math.round(reflectance * REFLECTANCE_SCALE) };
 	});
 }
 
@@ -80,7 +82,7 @@ function expectedGhi(file: Uint8Array): number {
 	let total = 0;
 	let weight = 0;
 	ISLINGTON.pixels.forEach((pixel, i) => {
-		const { ghiWm2 } = irradiance(scene[i].stored / REFLECTANCE_SCALE, clear[i].stored / REFLECTANCE_SCALE, scene[i].sun);
+		const { ghiWm2 } = irradiance(scene[i].stored / REFLECTANCE_SCALE, clear[i].stored / REFLECTANCE_SCALE, scene[i].sun, scene[i].scattering);
 		total += ghiWm2 * pixel.weight;
 		weight += pixel.weight;
 	});

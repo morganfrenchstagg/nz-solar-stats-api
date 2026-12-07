@@ -16,6 +16,8 @@ export interface PixelIndex {
 	// Kept pixels as row × columns + column within the segment, ascending.
 	positions: number[];
 	sites: { name: string; node: string; capacity: number; lat: number; long: number }[];
+	// Other places kept like the farms, such as PVOutput rooftops (--sites).
+	roofs?: { name: string; lat: number; long: number }[];
 }
 
 // A kept scan's calibration, line times and counts at the kept pixels.

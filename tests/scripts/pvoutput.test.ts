@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseOutputs, parseSearch, parseSystem, PvOutput, PvOutputError } from "../../scripts/pvoutput.ts";
+import {
+	averageWatts,
+	parseOutputs,
+	parseSearch,
+	parseStatus,
+	parseSystem,
+	PvOutput,
+	PvOutputError,
+	spreadOrder,
+	statusIntervals,
+} from "../../scripts/pvoutput.ts";
 
 // Examples from https://pvoutput.org/help/api_specification.html
 describe("parseSearch", () => {
@@ -29,11 +39,13 @@ describe("parseSystem", () => {
 			name: "PVOutput Demo",
 			sizeW: 3200,
 			inverterW: 5000,
+			inverter: "Fronius",
 			orientation: "N",
 			tiltDegrees: 20,
 			shade: "No",
 			lat: -33.868135,
 			long: 151.133423,
+			statusIntervalMin: 5,
 		});
 	});
 
@@ -51,6 +63,77 @@ describe("parseOutputs", () => {
 			{ date: "2021-02-18", generatedWh: 479 },
 			{ date: "2021-02-17", generatedWh: null },
 		]);
+	});
+});
+
+describe("parseStatus", () => {
+	it("reads each status, with NaN as unknown", () => {
+		expect(
+			parseStatus(
+				"20200228,10:30,239,0.054,710,708,0.159,70,130,NaN,NaN;20200228,10:35,NaN,NaN,0,NaN,NaN,NaN,NaN,NaN,NaN;",
+			),
+		).toEqual([
+			{ date: "2020-02-28", time: "10:30", energyWh: 239, powerW: 710, averageW: 708 },
+			{ date: "2020-02-28", time: "10:35", energyWh: null, powerW: 0, averageW: null },
+		]);
+	});
+});
+
+describe("statusIntervals", () => {
+	const status = (date: string, time: string, averageW: number | null, powerW: number | null = null) => ({ date, time, energyWh: null, powerW, averageW });
+
+	it("reads NZ clocks with daylight saving, and fixed ones without", () => {
+		// 10:00 NZDT is 21:00 UTC the day before; 10:00 NZST is 22:00.
+		const summer = [status("2026-01-15", "10:00", 500)];
+		expect(statusIntervals(summer, "NZ")[0].end).toBe(Date.parse("2026-01-14T21:00:00Z"));
+		expect(statusIntervals(summer, "NZST")[0].end).toBe(Date.parse("2026-01-14T22:00:00Z"));
+		const winter = [status("2026-07-15", "10:00", 500)];
+		expect(statusIntervals(winter, "NZ")[0].end).toBe(Date.parse("2026-07-14T22:00:00Z"));
+		expect(statusIntervals(winter, "NZDT")[0].end).toBe(Date.parse("2026-07-14T21:00:00Z"));
+	});
+
+	it("starts each interval at the status before, or the interval earlier after a gap", () => {
+		const intervals = statusIntervals(
+			[status("2026-07-15", "10:00", 100), status("2026-07-15", "10:05", null, 200), status("2026-07-15", "10:30", 300), status("2026-07-15", "10:40", null)],
+			"NZST",
+		);
+		const at = (time: string) => Date.parse(`2026-07-14T${time}:00Z`);
+		expect(intervals).toEqual([
+			{ start: at("21:55"), end: at("22:00"), watts: 100 },
+			{ start: at("22:00"), end: at("22:05"), watts: 200 },
+			{ start: at("22:25"), end: at("22:30"), watts: 300 },
+		]);
+	});
+});
+
+describe("averageWatts", () => {
+	const minutes = (m: number) => m * 60_000;
+	const intervals = [
+		{ start: minutes(0), end: minutes(5), watts: 100 },
+		{ start: minutes(5), end: minutes(10), watts: 300 },
+		{ start: minutes(20), end: minutes(25), watts: 500 },
+	];
+
+	it("averages over the window, weighted by overlap", () => {
+		expect(averageWatts(intervals, minutes(0), minutes(10))).toBe(200);
+		expect(averageWatts(intervals, minutes(2.5), minutes(10))).toBeCloseTo((100 * 2.5 + 300 * 5) / 7.5);
+	});
+
+	it("is null when too little of the window is covered", () => {
+		expect(averageWatts(intervals, minutes(5), minutes(15))).toBeNull();
+		expect(averageWatts(intervals, minutes(5), minutes(15), 0.5)).toBe(300);
+		expect(averageWatts(intervals, minutes(30), minutes(40))).toBeNull();
+	});
+});
+
+describe("spreadOrder", () => {
+	it("visits every index once", () => {
+		expect([...spreadOrder(183)].sort((a, b) => a - b)).toEqual(Array.from({ length: 183 }, (_, i) => i));
+	});
+
+	it("spreads the first few across the range", () => {
+		expect(spreadOrder(8)).toEqual([0, 4, 2, 6, 1, 5, 3, 7]);
+		expect(spreadOrder(6)).toEqual([0, 4, 2, 1, 5, 3]);
 	});
 });
 
@@ -84,6 +167,19 @@ describe("PvOutput", () => {
 			["20260801", "20260919"],
 			["20260920", "20261025"],
 		]);
+	});
+
+	it("reads a day's statuses, or null on a day with none", async () => {
+		const fetch = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValueOnce(new Response("20261120,05:30,0,0,12,10,0.001,NaN,NaN,NaN,NaN"))
+			.mockResolvedValueOnce(new Response("Bad request 400: No status found", { status: 400 }));
+		const client = new PvOutput("key", "111");
+
+		expect(await client.status("222", "2026-11-20")).toContain("05:30");
+		expect(await client.status("222", "2026-11-21")).toBeNull();
+		const params = new URL(String(fetch.mock.calls[0][0])).searchParams;
+		expect(Object.fromEntries(params)).toEqual({ sid1: "222", d: "20261120", h: "1", limit: "288", asc: "1" });
 	});
 
 	it("recognises a refusal for want of Donation mode", async () => {

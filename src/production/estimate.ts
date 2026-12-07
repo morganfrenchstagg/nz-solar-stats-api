@@ -16,6 +16,9 @@ export interface PanelArray {
 	efficiency: number;
 	// How fast efficiency falls in dim light (see arrayOutputMw).
 	lowLightLoss: number;
+	// The share of the direct sun reaching the panels by the sun's height,
+	// held at the ends; all of it if not given.
+	lowSunBeam?: { elevationDeg: number[]; share: number[] };
 }
 
 // Efficiency is fitted with this tilt maths, which puts about 2.5% more light
@@ -36,10 +39,22 @@ export const ROOF_FACINGS: (Facing & { share: number })[] = [
 // central inverters that don't lose out in dim light. Rānui's 15-minute output
 // fits this far better than the rooftop mix (r 0.987 against 0.971, 22–25
 // October 2026), and fits no better at tilts from 20° to 30°.
+//
+// With the sun low, a farm's rows shade each other and more of the light
+// glances off the glass, so less of the direct sun gets into its panels:
+// none below about 5° up, 70% at 7.5°, about 90% from 15° to 30° and all of
+// it from 35°. Fitted to five fixed dispatched farms' clear skies over the
+// year to 4 December 2026, on the satellite's readings as now worked out
+// (scripts/backtest-himawari.ts): their clear-sky output over the model at
+// 5–15° of sun went from 0.86–0.93 to 0.96–1.02, and with each farm left
+// out of the fit in turn, the miss every 10 minutes went from 19.7% to 19.4%
+// and each day's from 9.3% to 8.9%. Rooftops don't need it: on clear
+// mornings and evenings they make what the model has.
 export const FARM: PanelArray & Facing = {
 	dcToAc: 1.3,
 	efficiency: 0.88,
 	lowLightLoss: 0,
+	lowSunBeam: { elevationDeg: [2.5, 7.5, 12.5, 17.5, 22.5, 27.5, 35], share: [0, 0.7, 0.83, 0.89, 0.9, 0.91, 1] },
 	azimuthDeg: 0,
 	tiltDeg: 25,
 };
@@ -123,9 +138,28 @@ export function estimateOutputMw(capacity: SolarCapacity, sky: Sky, sun: Sun, ai
 		}
 	}
 	if (capacity.farmMw > 0) {
-		mw += arrayOutputMw(capacity.farmMw, planeOfArrayWm2(sky, sun, FARM), airTemperatureC, FARM);
+		mw += arrayOutputMw(capacity.farmMw, farmIrradianceWm2(sky, sun), airTemperatureC, FARM);
 	}
 	return mw;
+}
+
+// The share of the direct sun reaching an array's panels with the sun where
+// it is.
+export function beamShare(array: PanelArray, sun: Sun): number {
+	const table = array.lowSunBeam;
+	if (!table) return 1;
+	const { elevationDeg: at, share } = table;
+	const elevation = sun.elevationDeg;
+	if (elevation <= at[0]) return share[0];
+	for (let i = 1; i < at.length; i++) {
+		if (elevation <= at[i]) return share[i - 1] + ((share[i] - share[i - 1]) * (elevation - at[i - 1])) / (at[i] - at[i - 1]);
+	}
+	return share[share.length - 1];
+}
+
+// Irradiance on the farm array's panels.
+export function farmIrradianceWm2(sky: Sky, sun: Sun): number {
+	return planeOfArrayWm2(sky, sun, FARM, { beamShare: beamShare(FARM, sun) });
 }
 
 // Irradiance on the average rooftop panel.
@@ -150,7 +184,7 @@ export function estimateProduction(
 			let mw = estimateOutputMw(capacity, sky, sun, temperatureC);
 			if (farm && meteredMw > 0) {
 				const modelledMw = () =>
-					Math.min(arrayOutputMw(meteredMw, planeOfArrayWm2(sky, sun, FARM), temperatureC, FARM), farm.exportLimitMw);
+					Math.min(arrayOutputMw(meteredMw, farmIrradianceWm2(sky, sun), temperatureC, FARM), farm.exportLimitMw);
 				mw += meteredAverageMw(farm.readings, from, to) ?? modelledMw();
 			}
 			return mw;

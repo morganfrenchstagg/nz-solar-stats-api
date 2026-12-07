@@ -21,7 +21,7 @@ import { gxpWeatherPoints } from "../production/locations";
 import { himawariPixels, nzDate } from "../production/weather";
 import { bunzip2 } from "./bzip2";
 import { albedo, lineColumn, observedAt, parseSegment, pixelsInBox, type Segment } from "./hsd";
-import { cloudShift, type View, viewGeometry } from "./parallax";
+import { cloudShift, SUB_LONGITUDE_DEG, scatteringAngle, type View, viewGeometry } from "./parallax";
 import {
 	background,
 	BACKGROUND_DAYS,
@@ -225,6 +225,8 @@ class Run {
 	private readonly dirtySlots = new Set<string>();
 	private readonly dirtyDays = new Set<string>();
 	private boxes: { projection: string; pixels: number[][]; views: View[] } | null = null;
+	// How the satellite sees each point, for the scattering angle.
+	private views: View[] | null = null;
 	private readonly scratch = new Float64Array((2 * POOLED_SCANS + 1) * BACKGROUND_DAYS);
 
 	constructor(bucket: R2Bucket, state: HimawariState, now: Date, gxps: GxpPixels[]) {
@@ -252,6 +254,7 @@ class Run {
 			}
 		}
 		this.points = [...points.values()];
+		this.views = null;
 		this.registryLength = registry.length;
 		if (registry.length > known) await writeJson(this.bucket, PIXELS_KEY, registry);
 	}
@@ -441,7 +444,8 @@ class Run {
 		}
 		const own = (await this.slot(utcTime(scan))).get(utcDate(scan));
 		const readings = new Map<number, Irradiance | null>();
-		for (const point of this.points) {
+		this.views ??= this.points.map((point) => viewGeometry(point.lat, point.long, SUB_LONGITUDE_DEG));
+		for (const [i, point] of this.points.entries()) {
 			const reflectance = own?.[point.index];
 			let reading: Irradiance | null = null;
 			if (reflectance !== undefined && reflectance !== NO_READING) {
@@ -453,7 +457,8 @@ class Run {
 				const base = background(this.scratch, count);
 				if (base !== null) {
 					const sun = sunGeometry(day.observed[row], point.lat, point.long);
-					reading = irradiance(reflectance / REFLECTANCE_SCALE, base / REFLECTANCE_SCALE, sun);
+					const scattering = scatteringAngle(this.views[i], day.observed[row], point.lat, point.long);
+					reading = irradiance(reflectance / REFLECTANCE_SCALE, base / REFLECTANCE_SCALE, sun, scattering);
 				}
 			}
 			readings.set(point.index, reading);

@@ -25,9 +25,10 @@ export interface HimawariState {
 }
 
 // How scans are read: 1 read each pixel's box straight down, 2 where the
-// cloud shading it would be seen (see parallax.ts). Changing it reads every
-// scan again.
-export const RETRIEVAL_VERSION = 2;
+// cloud shading it would be seen (see parallax.ts), 3 with cloud lit from
+// behind read less dark (the scattering factor in retrieval.ts). Changing it
+// reads every scan again.
+export const RETRIEVAL_VERSION = 3;
 export const STATE_KEY = "himawari/state.json";
 
 // Whether a scan has been dealt with.

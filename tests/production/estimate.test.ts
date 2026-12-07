@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
 	arrayOutputMw,
+	beamShare,
 	estimateOutputMw,
+	farmIrradianceWm2,
 	estimateProduction,
 	FARM,
 	ROOF_FACINGS,
@@ -66,6 +68,21 @@ describe("estimateOutputMw", () => {
 		expect(estimateOutputMw({ rooftopMw: 10, farmMw: 5 }, clear, sun, 20)).toBeCloseTo(rooftops + farm, 10);
 		// A farm puts out more per MW than the average roof.
 		expect(farm / 5).toBeGreaterThan(rooftops / 10);
+	});
+});
+
+describe("farmIrradianceWm2", () => {
+	it("lets all the direct sun onto a farm's panels with the sun high", () => {
+		expect(beamShare(FARM, sun)).toBe(1);
+		expect(farmIrradianceWm2(clear, sun)).toBe(planeOfArrayWm2(clear, sun, FARM));
+	});
+
+	it("lets less of it on with the sun low, as rows shade each other", () => {
+		const low = sunAt(Date.parse("2026-10-25T18:00:00Z"), -43.5, 172.5);
+		expect(low.elevationDeg).toBeLessThan(10);
+		expect(beamShare(FARM, low)).toBeLessThan(1);
+		const sky = { ghiWm2: 150, dniWm2: 600, dhiWm2: 50 };
+		expect(farmIrradianceWm2(sky, low)).toBeLessThan(planeOfArrayWm2(sky, low, FARM));
 	});
 });
 
