@@ -28,19 +28,48 @@ export interface HimawariState {
 	stale?: [number, number];
 	// Scans, as [oldest, newest], whose sunlight is still to be worked out
 	// again from what's kept of them, newest first, after only that changed.
+	// What's kept goes back a fortnight and a bit once the backlog's read:
+	// older scans' rows stay as they were.
 	rework?: [number, number];
 }
 
 // How scans are read: 1 read each pixel's box straight down, 2 where the
 // cloud shading it would be seen (see parallax.ts), 3 with cloud lit from
-// behind read less dark (the scattering factor in retrieval.ts).
-export const RETRIEVAL_VERSION = 3;
+// behind read less dark (the scattering factor in retrieval.ts), 4 with the
+// cloud as high as band 13 has its top.
+export const RETRIEVAL_VERSION = 4;
 // The last RETRIEVAL_VERSION to change what's kept of each scan: its pixels'
 // reflectances. From before it, changing RETRIEVAL_VERSION reads every scan
 // again; from since, the sunlight is worked out again from what's kept, and
 // nothing is read again.
-export const REFLECTANCE_VERSION = 2;
+export const REFLECTANCE_VERSION = 4;
 export const STATE_KEY = "himawari/state.json";
+
+// Sets every scan dealt with so far to be read again, or only worked out
+// again (as far back as what's kept of them goes), if the way scans were
+// read (state.retrieval) isn't the way they're read now (`retrieval`, of
+// which `reflectance` is the last to have changed what's kept of them).
+export function updateRetrieval(
+	state: HimawariState,
+	retrieval = RETRIEVAL_VERSION,
+	reflectance = REFLECTANCE_VERSION,
+): void {
+	const was = state.retrieval ?? 1;
+	if (was === retrieval) return;
+	// From the first scan to the newest dealt with, a new range each time.
+	const { start: first, live } = state;
+	const read = (): [number, number][] => (live >= first ? [[first, live]] : []);
+	if (was < reflectance) {
+		// Read the way it's read now, every scan's reflectances, and the
+		// history backgrounds come from, would change.
+		state.pending = read();
+		[state.stale] = read();
+		delete state.rework;
+	} else {
+		[state.rework] = read();
+	}
+	state.retrieval = retrieval;
+}
 
 // Whether a scan has been dealt with.
 export function dealtWith(state: HimawariState, scan: number): boolean {

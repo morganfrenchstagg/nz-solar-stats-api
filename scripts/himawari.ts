@@ -1,7 +1,7 @@
 // Helpers for the scan cache (scripts/himawari-scans.ts) and the backtest of
 // the sunlight worked out from it (scripts/backtest-himawari.ts). Kept free
 // of Node's modules so the tests can load them.
-import type { Segment } from "../src/himawari/hsd.ts";
+import { type Infrared, type Segment, temperatureOf } from "../src/himawari/hsd.ts";
 import type { Facing, Sun } from "../src/production/solar.ts";
 
 const RADIANS = Math.PI / 180;
@@ -67,6 +67,48 @@ export function cachedAlbedo(scan: CachedScan, index: number): number | null {
 	const count = scan.counts[index];
 	if (count >= (1 << scan.validBits) - 2) return null;
 	return (scan.gain * count + scan.constant) * scan.albedoFactor;
+}
+
+// A kept infrared scan (a 2 km band, kept at the 2 km pixels covering a
+// band 2 cache's): its calibration (block 5), line times and counts.
+export interface CachedIrScan extends Infrared {
+	validBits: number;
+	gain: number;
+	constant: number;
+	observed: [number, number][];
+	counts: Uint16Array;
+}
+
+// As encodeScan, with an infrared band's calibration from its block 5.
+export function encodeIrScan(segment: Segment, positions: number[]): Uint8Array {
+	const { view, infrared } = segment;
+	if (!infrared) throw new Error(`Band ${segment.band} isn't infrared`);
+	const { validBits, gain, constant, observed } = segment;
+	const calibration = { ...infrared, validBits, gain, constant, observed };
+	let header = new TextEncoder().encode(JSON.stringify(calibration));
+	if (header.length % 2 === 1) header = Uint8Array.of(...header, 0x20);
+	const bytes = new Uint8Array(4 + header.length + positions.length * 2);
+	const out = new DataView(bytes.buffer);
+	out.setUint32(0, header.length, true);
+	bytes.set(header, 4);
+	positions.forEach((position, i) => {
+		out.setUint16(4 + header.length + i * 2, view.getUint16(segment.headerLength + 2 * position, true), true);
+	});
+	return bytes;
+}
+
+export function decodeIrScan(bytes: Uint8Array): CachedIrScan {
+	return decodeScan(bytes) as unknown as CachedIrScan;
+}
+
+// A kept infrared pixel's brightness temperature, K, or NaN if it's flagged:
+// count to radiance, the Planck function at the band's central wavelength,
+// then JMA's correction for the band's width (the HSD user's guide).
+export function brightnessTemperature(scan: CachedIrScan, index: number): number {
+	const count = scan.counts[index];
+	if (count >= (1 << scan.validBits) - 2) return Number.NaN;
+	const radiance = scan.gain * count + scan.constant;
+	return radiance > 0 ? temperatureOf(scan, radiance) : Number.NaN;
 }
 
 // Ground cover ratio and furthest turn of a typical single-axis tracker.

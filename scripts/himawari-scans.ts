@@ -24,15 +24,26 @@
 // concurrency on a fast line) and 0.7 GB kept. The bucket only keeps about
 // a year: on 5 December 2026 its oldest scans were from 26 November 2025.
 //
+// --band <n> keeps another band instead, at its own pixels covering those a
+// band 2 cache (--like <dir>) keeps, in its own --cache. So far only the 2 km
+// infrared bands are kept, with their calibration to brightness temperature
+// (see brightnessTemperature in scripts/himawari.ts):
+//
+//   npm run himawari-scans -- --band 13 --like .cache/himawari --cache .cache/himawari-b13 --from 2026-06-16 --to 2026-08-31
+//
+// Band 13's scan is about 2.2 MB from the bucket (a quarter of band 2's) and
+// 63 KB kept: about 6 GB and 0.2 GB a month.
+//
 // Options: --from and --to (UTC dates), --every <minutes> (default 10),
-// --concurrency <downloads> (default 32), --sites <file>.
+// --concurrency <downloads> (default 32), --sites <file>, --band <n>,
+// --like <dir>.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { lineColumn, parseSegment, pixelsInBox, type Segment } from "../src/himawari/hsd.ts";
+import { latLong, lineColumn, parseSegment, pixelsInBox, type Segment } from "../src/himawari/hsd.ts";
 import { BOX_HALF_DEGREES, sunGeometry } from "../src/himawari/retrieval.ts";
 import gxpLocations from "../src/production/gxpLocations.json" with { type: "json" };
-import { encodeScan, type PixelIndex, scanFile } from "./himawari.ts";
+import { encodeIrScan, encodeScan, type PixelIndex, scanFile } from "./himawari.ts";
 
 const BUCKET_URL = "https://noaa-himawari9.s3.amazonaws.com/AHI-L1b-FLDK";
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -58,17 +69,27 @@ const concurrency = Number(option("concurrency", "32"));
 const window = Number(option("window", "15"));
 const margin = Number(option("margin", "6"));
 const sitesFile = option("sites", "");
-if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from || every % 10 !== 0) {
+const band = Number(option("band", "2"));
+const like = option("like", "");
+if (
+	!/^\d{4}-\d{2}-\d{2}$/.test(from) ||
+	!/^\d{4}-\d{2}-\d{2}$/.test(to) ||
+	to < from ||
+	every % 10 !== 0 ||
+	(band !== 2 && !(band >= 7 && band <= 16 && existsSync(join(like, "pixels.json"))))
+) {
 	console.error(
-		"Usage: npm run himawari-scans -- --from YYYY-MM-DD [--to YYYY-MM-DD] [--every minutes] [--cache dir] [--concurrency n] [--sites file]",
+		"Usage: npm run himawari-scans -- --from YYYY-MM-DD [--to YYYY-MM-DD] [--every minutes] [--cache dir] [--concurrency n] [--sites file] [--band 7–16 --like band-2-cache]",
 	);
 	process.exit(1);
 }
 
-export function scanUrl(scan: number): string {
+export function scanUrl(scan: number, band = 2): string {
 	const iso = new Date(scan).toISOString();
 	const [date, time] = [iso.slice(0, 10).replaceAll("-", ""), iso.slice(11, 16).replace(":", "")];
-	return `${BUCKET_URL}/${date.slice(0, 4)}/${date.slice(4, 6)}/${date.slice(6)}/${time}/HS_H09_${date}_${time}_B02_FLDK_R10_S0910.DAT.bz2`;
+	// Bands 1, 2 and 4 are 1 km, 3 is 0.5 km, and the rest 2 km.
+	const resolution = band === 3 ? "R05" : [1, 2, 4].includes(band) ? "R10" : "R20";
+	return `${BUCKET_URL}/${date.slice(0, 4)}/${date.slice(4, 6)}/${date.slice(6)}/${time}/HS_H09_${date}_${time}_B${String(band).padStart(2, "0")}_FLDK_${resolution}_S0910.DAT.bz2`;
 }
 
 function scanPath(scan: number): string {
@@ -107,6 +128,32 @@ function bunzip2(bytes: Uint8Array): Promise<Uint8Array> {
 		);
 		child.stdin.end(bytes);
 	});
+}
+
+// Another band's pixels covering those a band 2 cache keeps, from the first
+// scan's projection.
+function pixelIndexLike(segment: Segment): PixelIndex {
+	const fine: PixelIndex = JSON.parse(readFileSync(join(like, "pixels.json"), "utf8"));
+	const keep = new Set<number>();
+	for (const position of fine.positions) {
+		const row = Math.floor(position / fine.projection.columns);
+		const point = latLong(
+			fine.projection as Segment,
+			fine.projection.firstLine + row,
+			(position % fine.projection.columns) + 1,
+		);
+		if (!point) continue;
+		const { line, column } = lineColumn(segment, point.lat, point.long);
+		const [r, c] = [Math.round(line) - segment.firstLine, Math.round(column) - 1];
+		if (r >= 0 && r < segment.lines && c >= 0 && c < segment.columns) keep.add(r * segment.columns + c);
+	}
+	const { columns, lines, firstLine, subLongitude, columnFactor, lineFactor, columnOffset, lineOffset } = segment;
+	return {
+		projection: { columns, lines, firstLine, subLongitude, columnFactor, lineFactor, columnOffset, lineOffset },
+		positions: [...keep].sort((a, b) => a - b),
+		sites: fine.sites,
+		roofs: fine.roofs,
+	};
 }
 
 // The pixels to keep, from the first scan's projection.
@@ -183,7 +230,7 @@ let bytesFetched = 0;
 const started = Date.now();
 const queue = [...scans];
 async function keep(scan: number): Promise<void> {
-	const compressed = await download(scanUrl(scan));
+	const compressed = await download(scanUrl(scan, band));
 	if (compressed === null) {
 		missing++;
 		return;
@@ -191,7 +238,7 @@ async function keep(scan: number): Promise<void> {
 	bytesFetched += compressed.length;
 	const segment = parseSegment(await bunzip2(compressed));
 	if (!index) {
-		index = await pixelIndex(segment);
+		index = band === 2 ? await pixelIndex(segment) : pixelIndexLike(segment);
 		mkdirSync(cache, { recursive: true });
 		writeFileSync(indexPath, JSON.stringify(index));
 		console.log(
@@ -208,7 +255,10 @@ async function keep(scan: number): Promise<void> {
 	}
 	const path = scanPath(scan);
 	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(`${path}.part`, encodeScan(segment, index.positions));
+	writeFileSync(
+		`${path}.part`,
+		band === 2 ? encodeScan(segment, index.positions) : encodeIrScan(segment, index.positions),
+	);
 	renameSync(`${path}.part`, path);
 	done++;
 	if (done % 50 === 0) {

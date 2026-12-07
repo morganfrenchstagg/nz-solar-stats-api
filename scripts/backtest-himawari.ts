@@ -16,8 +16,9 @@
 //
 // --height lists cloud heights (km) to compare: each farm's box is read where
 // the cloud shading it would be seen, if it were that high, as the job reads
-// every pixel's with clouds 1.5 km up (src/himawari/parallax.ts); 0 reads the
-// box over the farm.
+// every pixel's with clouds 1.5 km up when it hasn't band 13
+// (src/himawari/parallax.ts); 0 reads the box over the farm. With band 13,
+// the job reads them as --ir and --bt-height 6 do.
 // --jaxa adds JAXA's readings from Open-Meteo, and keeps every row to the
 // days it has whole (Open-Meteo has had none since 20 November 2026).
 //
@@ -51,23 +52,50 @@
 // would be, so it shows where to make one: where the readings come out too
 // dark or too bright, or the array model misses at that sun height.
 //
+// --ir <dir> reads band 13 (10.4 µm infrared) from scans kept by
+// `himawari-scans -- --band 13 --like <this cache>`, as each site's
+// brightness temperature where its first height's box is read. With
+// --bt-height <km> it adds a variant that reads each scan at whichever
+// --height is nearest the cloud's top: how much colder it is than the air
+// near the ground, at 6.5 K a km, up to <km>. That's as the job reads them
+// (--height 1.5,0,0.5,1,2,2.5,3,4,5,6 --bt-height 6), with the air as New
+// Zealand's for the month (cloudTopKm). Against PVOutput roofs and farms,
+// December–February and June–August 2026, then April and November held
+// out, it cut the 10-minute to hourly misses by 0.15–0.35 points. Before that
+// was settled: --bt-air <°C> takes the air as that, or "forecast" as the
+// forecast's at the site; --bt-background "own" or "first" moves only cloudy
+// scans (a cloud index of at least --bt-cloudy, default 0.2, at the first
+// height), set against the background of the box read or the first
+// height's, rather than one history of what was read ("read"). Both did
+// about as well, the forecast's air no better.
+//
 // Options: --from and --to (NZ dates; default the 14 days to yesterday),
 // --height (default 1.5), --max-tan-zenith (how far the shadow's taken to
 // reach with the sun low; default the API's), --rows <prefix> (write each
 // scored 10 minutes, with the model with light reflected off the glass, and
-// with none and all of the direct sun reaching the panels, to
-// <prefix>-rows.csv and the sites to <prefix>-sites.csv), --tables
+// with none and all of the direct sun reaching the panels, the air's
+// temperature, band 13's, and the model at each other height and with
+// --bt-height, to <prefix>-rows.csv and the sites to <prefix>-sites.csv), --tables
 // <file> (retrieval tables to try, see trial below), --jaxa,
 // --roofs, --pvoutput <dir>, --skip
 // <site,site> (farms' names or roofs' system ids; for farms the default is
 // Kōwhai Park, Puna Komaru, Dannevirke: the first two commissioning through
 // November 2026, and Dannevirke held to 1–2 MW for hours of clear sky some
-// mornings), --cache <dir> (default .cache/himawari).
+// mornings), --cache <dir> (default .cache/himawari), --ir <dir>,
+// --bt-height <km>, --bt-air <°C|forecast>, --bt-background <read|own|first>,
+// --bt-cloudy <index>.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lineColumn, observedAt, pixelsInBox, type Segment } from "../src/himawari/hsd.ts";
-import { CLOUD_HEIGHT_KM, cloudShift, scatteringAngle, viewGeometry } from "../src/himawari/parallax.ts";
+import {
+	CLOUD_HEIGHT_KM,
+	cloudShift,
+	cloudTopKm,
+	LAPSE_K_PER_KM,
+	scatteringAngle,
+	viewGeometry,
+} from "../src/himawari/parallax.ts";
 import {
 	background,
 	BACKGROUND_DAYS,
@@ -85,7 +113,15 @@ import { blendIrradiance, resample, skyFactors, smoothReadings, STEP_MS } from "
 import { arrayOutputMw, beamShare, FARM, ROOFTOP } from "../src/production/estimate.ts";
 import { type Facing, planeOfArrayWm2, type Sky, sunAt } from "../src/production/solar.ts";
 import { averageMw, DISPATCH_URL, type DispatchDay, parseDispatch } from "./dispatch.ts";
-import { cachedAlbedo, decodeScan, type PixelIndex, scanFile, trackerFacing } from "./himawari.ts";
+import {
+	brightnessTemperature,
+	cachedAlbedo,
+	decodeIrScan,
+	decodeScan,
+	type PixelIndex,
+	scanFile,
+	trackerFacing,
+} from "./himawari.ts";
 import type { CachedSystem } from "./pvoutput-status.ts";
 import { averageWatts, CLOCKS, parseStatus, type Status, statusIntervals } from "./pvoutput.ts";
 import { correlation, getSeries, mean, median, nzDate, nzMidnight, shiftDate } from "./shared.ts";
@@ -144,6 +180,20 @@ const withRoofs = flag("roofs");
 const pvoutput = option("pvoutput", ".cache/pvoutput");
 const maxTanZenith = option("max-tan-zenith", "");
 const rowsTo = option("rows", "");
+// Band 13's scans (10.4 µm infrared), kept by himawari-scans --band 13 at the
+// 2 km pixels covering this cache's: each site's brightness temperature is
+// read where its band 2 box is read at the first height.
+const irCache = option("ir", "");
+const btCap = option("bt-height", "");
+const btCloudy = Number(option("bt-cloudy", "0.2"));
+// The air's temperature near the ground, for how high a cloud's top is: NZ's
+// for the month, as the job takes it, the forecast's, or a fixed °C.
+const btAir = option("bt-air", "monthly");
+// Which background a scan read at the cloud top's height is set against:
+// "read" one history of every scan as read at its top's height, as the job
+// keeps; or, moving only cloudy scans, "own" the background of the box read,
+// or "first" the first height's box's.
+const btBackground = option("bt-background", "read");
 // Tables to try in place of the API's: any of its parts, and optionally
 // "months", a set for each NZ month ("2026-01") used for that month's scans
 // (fitted without it, to score it held out).
@@ -163,9 +213,13 @@ const skip = new Set(
 		.split(",")
 		.filter(Boolean),
 );
-if (from > to || heights.some((h) => !(h >= 0)) || !existsSync(join(cache, "pixels.json"))) {
+const badBt =
+	(btCap !== "" && !irCache) ||
+	!["read", "own", "first"].includes(btBackground) ||
+	!(btAir === "monthly" || btAir === "forecast" || Number.isFinite(Number(btAir)));
+if (from > to || heights.some((h) => !(h >= 0)) || !existsSync(join(cache, "pixels.json")) || badBt) {
 	console.error(
-		"Usage: npm run backtest:himawari -- [--from date] [--to date] [--height km,km...] [--max-tan-zenith n] [--rows prefix] [--tables file] [--jaxa] [--roofs] [--pvoutput dir] [--skip site,site] [--cache dir]",
+		"Usage: npm run backtest:himawari -- [--from date] [--to date] [--height km,km...] [--max-tan-zenith n] [--rows prefix] [--tables file] [--jaxa] [--roofs] [--pvoutput dir] [--skip site,site] [--cache dir] [--ir dir [--bt-height km] [--bt-air °C|forecast] [--bt-background read|own|first] [--bt-cloudy index]]",
 	);
 	if (!existsSync(join(cache, "pixels.json")))
 		console.error(`No scans kept in ${cache}: run npm run himawari-scans first.`);
@@ -175,6 +229,9 @@ if (from > to || heights.some((h) => !(h >= 0)) || !existsSync(join(cache, "pixe
 const index: PixelIndex = JSON.parse(readFileSync(join(cache, "pixels.json"), "utf8"));
 const projection = index.projection as Segment;
 const kept = new Map(index.positions.map((position, i) => [position, i]));
+const irIndex: PixelIndex | null = irCache ? JSON.parse(readFileSync(join(irCache, "pixels.json"), "utf8")) : null;
+const irProjection = irIndex?.projection as Segment | undefined;
+const irKept = new Map(irIndex?.positions.map((position, i) => [position, i]) ?? []);
 
 // Every 10-minute scan from the start of the first background to the end of --to.
 const first = nzMidnight(from) - (BACKGROUND_DAYS + 1) * DAY_MS;
@@ -198,6 +255,10 @@ interface Site {
 	view: ReturnType<typeof viewGeometry>;
 	// Normalised reflectance at each scan, for each height.
 	reflectance: Float64Array[];
+	// With --ir, the 2 km pixels of its box, and the brightness temperature
+	// at each scan (K), read where the first height reads band 2.
+	irBox: number[];
+	bt: Float64Array;
 	// Ways of reading and modelling its output; the best fit on the first
 	// height is kept.
 	fits: Fit[];
@@ -222,7 +283,17 @@ function placed(lat: number, long: number) {
 		box: pixelsInBox(projection, lat, long, BOX_HALF_DEGREES),
 		view: viewGeometry(lat, long, projection.subLongitude),
 		reflectance: heights.map(() => new Float64Array(T).fill(Number.NaN)),
+		irBox: irProjection ? irBoxOf(irProjection, lat, long) : [],
+		bt: new Float64Array(T).fill(Number.NaN),
 	};
+}
+
+// The infrared pixels in a site's box, or the nearest if none.
+function irBoxOf(segment: Segment, lat: number, long: number): number[] {
+	const box = pixelsInBox(segment, lat, long, BOX_HALF_DEGREES);
+	if (box.length > 0) return box;
+	const { line, column } = lineColumn(segment, lat, long);
+	return [(Math.round(line) - segment.firstLine) * segment.columns + Math.round(column) - 1];
 }
 
 interface ModelOptions {
@@ -366,6 +437,24 @@ for (let k = 0; k < T; k++) {
 		{ ...projection, observed: scan.observed } as Segment,
 		lineColumn(projection, NZ_MIDDLE.lat, NZ_MIDDLE.long).line,
 	);
+	const irPath = irCache ? join(irCache, scanFile(scans[k])) : "";
+	if (irProjection && existsSync(irPath)) {
+		const ir = decodeIrScan(readFileSync(irPath));
+		for (const site of sites) {
+			const [rows, columns] = cloudShift(irProjection, site.lat, site.long, observed[k], heights[0], site.view);
+			let total = 0;
+			let count = 0;
+			for (const position of site.irBox) {
+				const i = irKept.get(position + rows * irProjection.columns + columns);
+				if (i === undefined) continue;
+				const bt = brightnessTemperature(ir, i);
+				if (Number.isNaN(bt)) continue;
+				total += bt;
+				count++;
+			}
+			if (count > 0) site.bt[k] = total / count;
+		}
+	}
 	for (const site of sites) {
 		const sun = sunGeometry(observed[k], site.lat, site.long);
 		heights.forEach((height, h) => {
@@ -399,28 +488,70 @@ if (missing > 0.05 * daylight) {
 	);
 }
 
-// Sunlight at each scan, as the job works it out once it's caught up, with
-// each scan's cloud index kept in `index` if given.
-function retrieve(site: Site, reflectance: Float64Array, index?: Float64Array): Sky[] {
+// The background for a box's scan: a low percentile of its readings at that
+// time of day over the fortnight before.
+const history = new Float64Array(BACKGROUND_DAYS * (2 * POOLED_SCANS + 1));
+function backgroundAt(reflectance: Float64Array, k: number): number | null {
+	let count = 0;
+	for (let back = 0; back < BACKGROUND_DAYS; back++) {
+		// Today's later scans haven't happened yet.
+		for (let offset = -POOLED_SCANS; offset <= (back === 0 ? 0 : POOLED_SCANS); offset++) {
+			const value = reflectance[k - back * STEPS_PER_DAY + offset];
+			if (value !== undefined && !Number.isNaN(value)) history[count++] = value;
+		}
+	}
+	return background(history, count);
+}
+
+// Sunlight at each scan, as the job works it out once it's caught up, from
+// the box read at the h'th height, with each scan's cloud index kept in
+// `index` if given. With `cap`, cloudy scans are read at the height nearest
+// the cloud top's from B13, up to `cap` km, each against its own background.
+function retrieve(site: Site, h: number, temperatureC: number[], index?: Float64Array, cap?: number): Sky[] {
 	const out: Sky[] = [];
-	const history = new Float64Array(BACKGROUND_DAYS * (2 * POOLED_SCANS + 1));
+	// The height nearest the cloud top's at scan k, if B13 has it.
+	const topAt = (k: number): number | null => {
+		if (Number.isNaN(site.bt[k])) return null;
+		const top =
+			btAir === "monthly"
+				? Math.min(cloudTopKm(site.bt[k], observed[k]), cap!)
+				: Math.min(
+						Math.max(
+							((btAir === "forecast" ? temperatureC[k] : Number(btAir)) + 273.15 - site.bt[k]) / LAPSE_K_PER_KM,
+							0,
+						),
+						cap!,
+					);
+		return heights.reduce((best, height, i) => (Math.abs(height - top) < Math.abs(heights[best] - top) ? i : best), h);
+	};
+	let reflectance = site.reflectance[h];
+	const asRead = cap !== undefined && btBackground === "read";
+	if (asRead) {
+		reflectance = reflectance.map((value, k) => {
+			const j = topAt(k);
+			return j === null ? value : site.reflectance[j][k];
+		});
+	}
 	for (let k = 0; k < T; k++) {
 		out.push({ ghiWm2: Number.NaN, dniWm2: Number.NaN, dhiWm2: Number.NaN });
 		if (Number.isNaN(reflectance[k])) continue;
-		let count = 0;
-		for (let back = 0; back < BACKGROUND_DAYS; back++) {
-			// Today's later scans haven't happened yet.
-			for (let offset = -POOLED_SCANS; offset <= (back === 0 ? 0 : POOLED_SCANS); offset++) {
-				const value = reflectance[k - back * STEPS_PER_DAY + offset];
-				if (value !== undefined && !Number.isNaN(value)) history[count++] = value;
-			}
-		}
-		const base = background(history, count);
+		let read = reflectance[k];
+		let base = backgroundAt(reflectance, k);
 		if (base === null) continue;
 		const tables = monthTables.get(dates[k].slice(0, 7)) ?? allTables;
+		const j = cap === undefined || asRead ? null : topAt(k);
+		if (j !== null && cloudIndex(read, base, tables) >= btCloudy) {
+			const there = site.reflectance[j][k];
+			const thereBase = Number.isNaN(there)
+				? null
+				: btBackground === "first"
+					? base
+					: backgroundAt(site.reflectance[j], k);
+			if (thereBase !== null) [read, base] = [there, thereBase];
+		}
 		const scattering = scatteringAngle(site.view, observed[k], site.lat, site.long);
-		const sky = irradiance(reflectance[k], base, sunGeometry(observed[k], site.lat, site.long), scattering, tables);
-		if (index) index[k] = cloudIndex(reflectance[k], base, tables);
+		const sky = irradiance(read, base, sunGeometry(observed[k], site.lat, site.long), scattering, tables);
+		if (index) index[k] = cloudIndex(read, base, tables);
 		out[k] = { ghiWm2: Math.round(sky.ghiWm2), dniWm2: Math.round(sky.dniWm2), dhiWm2: Math.round(sky.dhiWm2) };
 	}
 	return out;
@@ -529,8 +660,9 @@ if (withJaxa) {
 
 const variants = [
 	...heights.map((height) =>
-		height === CLOUD_HEIGHT_KM ? "the API's retrieval" : height === 0 ? "no parallax" : `cloud ${height} km up`,
+		height === CLOUD_HEIGHT_KM ? "the API's without band 13" : height === 0 ? "no parallax" : `cloud ${height} km up`,
 	),
+	...(btCap ? [`cloud top from B13, ≤${btCap} km`] : []),
 	...(jaxa ? ["JAXA (Open-Meteo)"] : []),
 ];
 interface Score {
@@ -562,14 +694,18 @@ const bin = (edges: number[], value: number) => edges.findIndex((edge, i) => val
 const results: SiteResult[] = [];
 // With --rows, each scored 10 minutes at each site, for slicing elsewhere.
 const rows = [
-	"site,date,time,elevation,azimuth,clearIndex,ghi,output,model,modelAngular,modelNoBeam,modelFullBeam,cloudIndex,cosZenith,scattering",
+	`site,date,time,elevation,azimuth,clearIndex,ghi,output,model,modelAngular,modelNoBeam,modelFullBeam,cloudIndex,cosZenith,scattering,temperature,bt${heights
+		.slice(1)
+		.map((h) => `,model${h}`)
+		.join("")}${btCap ? ",modelBt" : ""}`,
 ];
 for (const [f, site] of sites.entries()) {
 	let peak = 0;
 	for (const fit of site.fits) for (const mw of fit.outputMw) if (mw !== null && mw > peak) peak = mw;
 	if (peak < 0.1 * site.capacity) continue;
 	const index = new Float64Array(T).fill(Number.NaN);
-	const readings = site.reflectance.map((reflectance, h) => retrieve(site, reflectance, h === 0 ? index : undefined));
+	const readings = site.reflectance.map((_, h) => retrieve(site, h, temperatures[f], h === 0 ? index : undefined));
+	if (btCap) readings.push(retrieve(site, 0, temperatures[f], undefined, Number(btCap)));
 	if (jaxa) readings.push(jaxa[f]);
 	const skies = readings.map((r) => asProduction(site, r));
 	const modelOf = (fit: Fit, sky: Sky[]) => labels.map((time, k) => fit.model(sky[k], time, temperatures[f][k]));
@@ -680,6 +816,7 @@ for (const [f, site] of sites.entries()) {
 		});
 	}
 	if (rowsTo && scores[0]) {
+		const otherHeights = skies.slice(1, heights.length + (btCap ? 1 : 0)).map((sky) => modelOf(best.fit, sky));
 		labels.forEach((time, k) => {
 			if (!usable(k, outputMw, best.mw, leftOut)) return;
 			const sun = sunAt(time, site.lat, site.long);
@@ -704,6 +841,9 @@ for (const [f, site] of sites.entries()) {
 					Number.isNaN(index[k]) ? "" : index[k].toFixed(4),
 					sunGeometry(observed[k], site.lat, site.long).cosZenith.toFixed(4),
 					Number.isNaN(observed[k]) ? "" : scatteringAngle(site.view, observed[k], site.lat, site.long).toFixed(1),
+					temperatures[f][k].toFixed(1),
+					Number.isNaN(site.bt[k]) ? "" : site.bt[k].toFixed(1),
+					...otherHeights.map((mw) => mw[k].toPrecision(5)),
 				].join(","),
 			);
 		});

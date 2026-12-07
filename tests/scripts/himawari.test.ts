@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { cachedAlbedo, decodeScan, encodeScan, scanFile, trackerFacing } from "../../scripts/himawari.ts";
+import {
+	brightnessTemperature,
+	cachedAlbedo,
+	decodeIrScan,
+	decodeScan,
+	encodeIrScan,
+	encodeScan,
+	scanFile,
+	trackerFacing,
+} from "../../scripts/himawari.ts";
 import { parseSegment } from "../../src/himawari/hsd";
-import { buildSegment, countFor } from "../himawari/segment";
+import { buildSegment, countFor, countForKelvin } from "../himawari/segment";
 
 const SCANNED_AT = Date.parse("2026-12-02T00:08:00Z");
 const segment = parseSegment(buildSegment(countFor(0.3), SCANNED_AT));
@@ -16,6 +25,22 @@ describe("the scan cache", () => {
 
 	it("files scans by when they start", () => {
 		expect(scanFile(Date.parse("2026-12-01T03:20:00Z"))).toBe("scans/20261201/0320.bin");
+	});
+});
+
+describe("the infrared scan cache", () => {
+	const infrared = (count: number) => parseSegment(buildSegment(count, SCANNED_AT, { infrared: true }));
+
+	it("keeps an infrared band's calibration and reads brightness temperatures", () => {
+		for (const kelvin of [220, 260, 300]) {
+			const scan = decodeIrScan(encodeIrScan(infrared(countForKelvin(kelvin)), [0, 7, 4000]));
+			expect(scan.observed).toHaveLength(2);
+			expect(brightnessTemperature(scan, 2)).toBeCloseTo(kelvin, 1);
+		}
+	});
+
+	it("reads flagged pixels as no temperature", () => {
+		expect(brightnessTemperature(decodeIrScan(encodeIrScan(infrared(4095), [0])), 0)).toBeNaN();
 	});
 });
 

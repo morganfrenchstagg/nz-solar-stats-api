@@ -87,6 +87,20 @@ export const SOUTH_CLOUD_SEGMENT_BZ2 =
 	"9a5kaABIBBBKNqZas+nMqQh+/qTYJIIBBBKA0mhJ6ekGw8k6v8db4q8M7RU5d4YYw8/FGvAwl4RtKBh/fRFvp81vlzTBofcC2pBJ" +
 	"BAIIJlkZiUos5lJq+OTpFGrI5KJhH8XckU4UJCwM/wWA";
 
+// Band 13 over the same ground: buildSegment(countForKelvin(292), 2026-12-02T00:08Z,
+// { infrared: true }), about December's air near the ground, and at 230 K,
+// the top of cloud 6 km up or more.
+export const WARM_IR_SEGMENT_BZ2 =
+	"QlpoOTFBWSZTWSmBWHoAACR////+WbAVS9ls4xhWoG8BAEWTKY1KEgRjC4SmUGEdQkBoMAC2yKkaNAADQAAAAAAA0AZNA0aHqGjT" +
+	"1ArSIA0AaANAyBoAAAAAAAAAAIU0mgAAAaAAAAAAAAAAAAAr9qaHLoZp9lOWMoAAT0YEjbKDbj5CAT0pDesQWZsJfjEJmecZiLqH" +
+	"QdmQKMG1yJtIIgIAICAifLjwi5a6Nd1HDAwB0JVKkoCYigBSLUS9FCuQd2izxiJNooFF1tEJ8XjH6FIGGgzEgfEmMdac4iMPzdUh" +
+	"h+7kJlloQ83Fy03zYxNZh8eS+t8/0JF70QnHhCl7oC8i9iXMxhgCACAgI/sc032a3+fSfgeEEP4u5IpwoSBTArD0";
+export const COLD_IR_SEGMENT_BZ2 =
+	"QlpoOTFBWSZTWVtxv+4AACR////+WbAVS9ls4xheoG8BAEWTKY1KEgRjC4SmQGEdQkBoMAC2YYmQABoAaAAAAAAAAZABoekyM0hW" +
+	"kQBoA0A0BkDQAAAAAAAAAANJEaCYRpp6TCZDT0DUbFMAnoEaYRtCaZNMRhB6QV+1tDl0M0+0nLGUAAJ6MCRtlBt18hAKCUgyuQW3" +
+	"2kvxiEzPORYz7CAS6Ji6fibO2OVTPnoqXcrRquARAECBEbyGs6wac5OwGHyZ3+MX1aSHt8JKEhLq2wtD9GWYzHgfpt7sOMXURFWI" +
+	"gQBAgQqTosjcq7K5Q/gmqKOa9AXcbqX/IqcnR3s+BAPhxXrEZ9Cg+8n0TAAGNPCcH8FgVZJQJgohGSEjDCifxdyRThQkFtxv+4A=";
+
 export function fromBase64(text: string): Uint8Array {
 	return Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
 }

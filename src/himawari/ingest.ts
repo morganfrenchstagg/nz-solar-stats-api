@@ -8,7 +8,9 @@
 // JAXA's irradiance took.
 //
 // Each pixel's box is read where the cloud shading it would be seen (see
-// parallax.ts), rather than straight down.
+// parallax.ts), rather than straight down, as high as band 13 (10.4 µm
+// infrared, 2 km) has the cloud's top. Its segment 9 is another 2 MB a scan,
+// and lands with band 2's; without it, clouds are taken as CLOUD_HEIGHT_KM up.
 //
 // Each run reads the newest scans first, so today's readings stay current,
 // then works back through those it hasn't read yet, newest first. A pixel's
@@ -17,16 +19,26 @@
 // going back. Rows worked out before enough of either had been read are
 // worked out again once it has. When the way readings are worked out changes
 // (RETRIEVAL_VERSION), every row read so far is worked out again, newest
-// first, from the reflectances kept; if what's kept has changed too
-// (REFLECTANCE_VERSION), every scan is read again, newest first, the old
+// first, from the reflectances kept: those of the last fortnight and a bit,
+// once the backlog's read, so older rows stay as they were (rather than
+// emptied, as they were before 8 December 2026). If what's kept has changed
+// too (REFLECTANCE_VERSION), every scan is read again, newest first, the old
 // reflectances standing in for backgrounds until enough have been. Before,
 // every scan was read again with backgrounds only from those that had been,
 // which left the day's readings empty for the hour it took to read four days.
 import { gxpWeatherPoints } from "../production/locations";
 import { himawariPixels, nzDate } from "../production/weather";
 import { bunzip2 } from "./bzip2";
-import { albedo, lineColumn, observedAt, parseSegment, pixelsInBox, type Segment } from "./hsd";
-import { cloudShift, SUB_LONGITUDE_DEG, scatteringAngle, type View, viewGeometry } from "./parallax";
+import { albedo, brightnessTemperature, lineColumn, observedAt, parseSegment, pixelsInBox, type Segment } from "./hsd";
+import {
+	CLOUD_HEIGHT_KM,
+	cloudShift,
+	cloudTopKm,
+	SUB_LONGITUDE_DEG,
+	scatteringAngle,
+	type View,
+	viewGeometry,
+} from "./parallax";
 import {
 	background,
 	BACKGROUND_DAYS,
@@ -51,19 +63,21 @@ import {
 	pixelKey,
 	readJson,
 	REFLECTANCE_SCALE,
-	REFLECTANCE_VERSION,
 	RETRIEVAL_VERSION,
 	SCAN_MS,
 	type SlotHistory,
 	STATE_KEY,
+	updateRetrieval,
 	writeJson,
 } from "./store";
 
 export { SCAN_MS };
 
 const BUCKET_URL = "https://noaa-himawari9.s3.amazonaws.com/AHI-L1b-FLDK";
-// A segment's size decompressed: its header and 11,000 × 1,100 counts.
+// A segment's size decompressed: its header and 11,000 × 1,100 counts, and
+// band 13's, 5,500 × 550.
 const SEGMENT_BYTES = 24_201_523;
+const IR_SEGMENT_BYTES = 6_051_523;
 // The first scan read: a fortnight before Open-Meteo's Himawari outage from
 // 20 November 2026, so the backgrounds are ready for it.
 export const HIMAWARI_START = Date.parse("2026-11-05T17:00:00Z");
@@ -79,14 +93,15 @@ const MAX_ATTEMPTS = 3;
 // A run reads at most this many of the newest scans: any older ones it has
 // fallen behind on join the backlog.
 const LIVE_SCANS = 3;
-// Each scan takes about a second of CPU to decompress, so a run reads at
-// most this many in all (inside the CPU limit in wrangler.jsonc), and stops
-// starting new ones after RUN_BUDGET_MS.
+// Each scan takes about a second of CPU to decompress, and a quarter more
+// with band 13's, so a run reads at most this many in all (inside the CPU
+// limit in wrangler.jsonc), and stops starting new ones after RUN_BUDGET_MS.
 const MAX_SCANS_PER_RUN = 60;
 const RUN_BUDGET_MS = 3 * 60 * 1000;
 // Rows worked out again in a run, as backgrounds fill in or after only the
-// sunlight's working out changes: about 25 ms of CPU each, so a month's
-// ~2,900 rows are worked out again in about ten runs, the newest first.
+// sunlight's working out changes: about 25 ms of CPU each, so the ~1,500
+// rows whose reflectances are kept are worked out again in five runs or so,
+// the newest first.
 const MAX_RECOMPUTED_PER_RUN = 300;
 // Scans this far either side of the time of day count towards the background.
 const POOLED_SCANS = 3;
@@ -151,20 +166,8 @@ export async function readHimawariScans(
 			incomplete: [],
 			retrieval: RETRIEVAL_VERSION,
 		};
-	} else if ((state.retrieval ?? 1) !== RETRIEVAL_VERSION) {
-		// From the first scan to the newest dealt with, a new range each time.
-		const { start: first, live } = state;
-		const read = (): [number, number][] => (live >= first ? [[first, live]] : []);
-		if ((state.retrieval ?? 1) < REFLECTANCE_VERSION) {
-			// Read the way it's read now, every scan's reflectances, and the
-			// history backgrounds come from, would change.
-			state.pending = read();
-			[state.stale] = read();
-			delete state.rework;
-		} else {
-			[state.rework] = read();
-		}
-		state.retrieval = RETRIEVAL_VERSION;
+	} else {
+		updateRetrieval(state);
 	}
 	const gxps = await gxpPixels(env.DB);
 	// Before the capacity job has listed the GXPs there's nothing to read for.
@@ -193,10 +196,13 @@ function summary(state: HimawariState | null, read: number, recomputed: number):
 	};
 }
 
-export function scanUrl(scan: number): string {
+// A scan's segment 9 in band 2 (green, 1 km), or band 13 (10.4 µm infrared,
+// 2 km).
+export function scanUrl(scan: number, band: 2 | 13 = 2): string {
 	const iso = new Date(scan).toISOString();
 	const [date, time] = [iso.slice(0, 10).replaceAll("-", ""), iso.slice(11, 16).replace(":", "")];
-	return `${BUCKET_URL}/${date.slice(0, 4)}/${date.slice(4, 6)}/${date.slice(6)}/${time}/HS_H09_${date}_${time}_B02_FLDK_R10_S0910.DAT.bz2`;
+	const file = band === 2 ? "B02_FLDK_R10" : "B13_FLDK_R20";
+	return `${BUCKET_URL}/${date.slice(0, 4)}/${date.slice(4, 6)}/${date.slice(6)}/${time}/HS_H09_${date}_${time}_${file}_S0910.DAT.bz2`;
 }
 
 // Whether a scan's segment 9 is in the bucket.
@@ -205,6 +211,31 @@ async function landed(scan: number): Promise<boolean> {
 		return (await fetch(scanUrl(scan), { method: "HEAD" })).ok;
 	} catch {
 		return false;
+	}
+}
+
+// A scan's band 13 file, fetched alongside its band 2's, or why it can't be
+// had.
+async function infraredBytes(scan: number): Promise<Uint8Array | string> {
+	try {
+		const res = await fetch(scanUrl(scan, 13));
+		if (res.ok) return new Uint8Array(await res.arrayBuffer());
+		await res.body?.cancel();
+		return String(res.status);
+	} catch (error) {
+		return (error as Error).message;
+	}
+}
+
+// Band 13's segment, or null (and why) if it can't be read: clouds are then
+// taken as CLOUD_HEIGHT_KM up.
+function infraredSegment(when: string, file: Uint8Array | string): Segment | null {
+	try {
+		if (typeof file === "string") throw new Error(file);
+		return parseSegment(bunzip2(file, IR_SEGMENT_BYTES));
+	} catch (error) {
+		console.warn(`Couldn't read Himawari's ${when} scan in band 13: ${(error as Error).message}`);
+		return null;
 	}
 }
 
@@ -249,6 +280,7 @@ class Run {
 	private readonly dirtySlots = new Set<string>();
 	private readonly dirtyDays = new Set<string>();
 	private boxes: { projection: string; pixels: number[][]; views: View[] } | null = null;
+	private irBoxes: { projection: string; pixels: number[][] } | null = null;
 	// How the satellite sees each point, for the scattering angle.
 	private views: View[] | null = null;
 	private readonly scratch = new Float64Array((2 * POOLED_SCANS + 1) * BACKGROUND_DAYS);
@@ -316,45 +348,47 @@ class Run {
 
 	// Works out again, newest first, the sunlight of scans already read, from
 	// the reflectances kept of them. Scans still to be read are worked out
-	// when they are.
+	// when they are, and those from before keepFrom() stay as they were.
 	async rework(): Promise<void> {
 		const { state } = this;
 		const range = state.rework;
 		if (!range) return;
+		const keepFrom = this.keepFrom();
 		while (range[1] >= range[0] && this.recomputed < this.maxRecomputed && Date.now() - this.started < RUN_BUDGET_MS) {
 			const scan = range[1];
+			if (utcDate(scan) < keepFrom) break;
 			if (isDaylight(scan) && dealtWith(state, scan)) {
 				const label = scan + LABEL_DELAY_MS;
 				const date = nzDate(new Date(label));
 				const row = (await this.day(date)).times.indexOf(label);
-				if (row !== -1) {
-					await this.workOut(date, row);
-					this.recomputed++;
-				}
+				if (row !== -1 && (await this.workOut(date, row))) this.recomputed++;
 			}
 			range[1] -= SCAN_MS;
 		}
-		if (range[1] < range[0]) delete state.rework;
+		if (range[1] < range[0] || utcDate(range[1]) < keepFrom) delete state.rework;
 	}
 
 	// Works out again, newest first, rows whose backgrounds have filled in
 	// enough since: to MIN_BACKGROUND_DAYS, or all BACKGROUND_DAYS.
 	async recompute(): Promise<void> {
 		const { state } = this;
+		const keepFrom = this.keepFrom();
 		for (const date of [...state.incomplete].sort().reverse()) {
 			const day = await this.day(date);
 			let short = false;
 			for (let row = 0; row < day.times.length; row++) {
-				if (day.history[row] >= BACKGROUND_DAYS) continue;
+				const scan = day.times[row] - LABEL_DELAY_MS;
+				// Too old to work out again: it stays as it is.
+				if (day.history[row] >= BACKGROUND_DAYS || utcDate(scan) < keepFrom) continue;
 				// A row whose scan is to be read again is worked out when it is.
-				if (!dealtWith(state, day.times[row] - LABEL_DELAY_MS)) {
+				if (!dealtWith(state, scan)) {
 					short = true;
 					continue;
 				}
-				const days = this.backgroundDays(day.times[row] - LABEL_DELAY_MS).current;
+				const days = this.backgroundDays(scan).current;
 				const due = (day.history[row] < MIN_BACKGROUND_DAYS && days >= MIN_BACKGROUND_DAYS) || days >= BACKGROUND_DAYS;
 				if (due && this.recomputed < this.maxRecomputed) {
-					await this.workOut(date, row);
+					if (!(await this.workOut(date, row))) continue;
 					this.recomputed++;
 				}
 				if (day.history[row] < BACKGROUND_DAYS) short = true;
@@ -376,14 +410,20 @@ class Run {
 		this.dirtyDays.clear();
 	}
 
-	// Writes a time of day's history, without the days no background needs:
-	// those more than a fortnight and a bit before anything still to read.
+	// Writes a time of day's history, without the days before keepFrom().
 	private async writeSlot(time: string, history: SlotHistory): Promise<void> {
-		const { state } = this;
-		const oldest = Math.min(state.live, ...state.pending.map(([from]) => from));
-		const keepFrom = utcDate(oldest - KEEP_DAYS * DAY_MS);
+		const keepFrom = this.keepFrom();
 		for (const date of history.keys()) if (date < keepFrom) history.delete(date);
 		await this.bucket.put(backgroundKey(time), encodeSlot(history));
+	}
+
+	// The first UTC date whose reflectances are kept: no background needs
+	// those more than a fortnight and a bit before anything still to read.
+	// Older ones have been dropped, so their rows can't be worked out again.
+	private keepFrom(): string {
+		const { state } = this;
+		const oldest = Math.min(state.live, ...state.pending.map(([from]) => from));
+		return utcDate(oldest - KEEP_DAYS * DAY_MS);
 	}
 
 	// Reads a scan, unless it's dark. "stop" leaves it for the next run.
@@ -406,6 +446,7 @@ class Run {
 
 	private async readScan(scan: number): Promise<"read" | "missing" | "wait" | "failed"> {
 		const when = new Date(scan).toISOString();
+		const infrared = infraredBytes(scan);
 		let res: Response;
 		try {
 			res = await fetch(scanUrl(scan));
@@ -426,7 +467,7 @@ class Run {
 		}
 		try {
 			const segment = parseSegment(bunzip2(new Uint8Array(await res.arrayBuffer()), SEGMENT_BYTES));
-			await this.addScan(scan, segment);
+			await this.addScan(scan, segment, infraredSegment(when, await infrared));
 			this.read++;
 			return "read";
 		} catch (error) {
@@ -436,14 +477,17 @@ class Run {
 	}
 
 	// Keeps a scan's reflectance at every pixel, and works out its sunlight.
-	// Each pixel's box is read where the cloud shading it would be seen, and
-	// kept as read, so its background is of the ground there too.
-	private async addScan(scan: number, segment: Segment): Promise<void> {
+	// Each pixel's box is read where the cloud shading it would be seen, as
+	// high as band 13 (`ir`, if there is one) has the cloud's top, and kept as
+	// read, so its background is of the ground there too.
+	private async addScan(scan: number, segment: Segment, ir: Segment | null): Promise<void> {
 		const { pixels: boxes, views } = this.boxesFor(segment);
 		const observed = observedAt(segment, lineColumn(segment, NZ_MIDDLE.lat, NZ_MIDDLE.long).line);
+		const tops = ir && this.cloudTops(ir, observed, views);
 		const row = new Int16Array(this.registryLength).fill(NO_READING);
 		this.points.forEach((point, i) => {
-			const [lines, columns] = cloudShift(segment, point.lat, point.long, observed, undefined, views[i]);
+			const height = tops?.[i] ?? CLOUD_HEIGHT_KM;
+			const [lines, columns] = cloudShift(segment, point.lat, point.long, observed, height, views[i]);
 			let total = 0;
 			let count = 0;
 			for (const position of boxes[i]) {
@@ -480,10 +524,13 @@ class Run {
 		await this.workOut(date, at);
 	}
 
-	// A row's sunlight at every pixel, averaged over each GXP's.
-	private async workOut(date: string, row: number): Promise<void> {
+	// A row's sunlight at every pixel, averaged over each GXP's, unless
+	// what was kept of its scan has gone: then it's left as it was (false).
+	private async workOut(date: string, row: number): Promise<boolean> {
 		const day = await this.day(date);
 		const scan = day.times[row] - LABEL_DELAY_MS;
+		const own = (await this.slot(utcTime(scan))).get(utcDate(scan));
+		if (!own) return false;
 		const { days, current } = this.backgroundDays(scan);
 		const history: Int16Array[] = [];
 		for (const back of days) {
@@ -493,11 +540,10 @@ class Run {
 				if (values) history.push(values);
 			}
 		}
-		const own = (await this.slot(utcTime(scan))).get(utcDate(scan));
 		const readings = new Map<number, Irradiance | null>();
 		this.views ??= this.points.map((point) => viewGeometry(point.lat, point.long, SUB_LONGITUDE_DEG));
 		for (const [i, point] of this.points.entries()) {
-			const reflectance = own?.[point.index];
+			const reflectance = own[point.index];
 			let reading: Irradiance | null = null;
 			if (reflectance !== undefined && reflectance !== NO_READING) {
 				let count = 0;
@@ -540,6 +586,7 @@ class Run {
 		day.history[row] = current;
 		if (current < BACKGROUND_DAYS && !this.state.incomplete.includes(date)) this.state.incomplete.push(date);
 		this.dirtyDays.add(date);
+		return true;
 	}
 
 	// The days (back from the scan, so negative is after it) whose scans
@@ -565,15 +612,7 @@ class Run {
 	}
 
 	private boxesFor(segment: Segment): { pixels: number[][]; views: View[] } {
-		const projection = [
-			segment.subLongitude,
-			segment.columnFactor,
-			segment.lineFactor,
-			segment.columnOffset,
-			segment.lineOffset,
-			segment.firstLine,
-			segment.columns,
-		].join();
+		const projection = projectionKey(segment);
 		if (this.boxes?.projection !== projection) {
 			this.boxes = {
 				projection,
@@ -582,6 +621,39 @@ class Run {
 			};
 		}
 		return this.boxes;
+	}
+
+	// How high, in km, the top of the cloud over each point is, from band 13
+	// where its box sees cloud CLOUD_HEIGHT_KM up: how much colder than the
+	// air there it is (see cloudTopKm). Null where band 13 has nothing.
+	private cloudTops(ir: Segment, observed: number, views: View[]): (number | null)[] {
+		const projection = projectionKey(ir);
+		if (this.irBoxes?.projection !== projection) {
+			// Each point's 2 km pixels, or the nearest if none's in its box.
+			const pixels = this.points.map((point) => {
+				const box = pixelsInBox(ir, point.lat, point.long, BOX_HALF_DEGREES);
+				if (box.length > 0) return box;
+				const { line, column } = lineColumn(ir, point.lat, point.long);
+				return [(Math.round(line) - ir.firstLine) * ir.columns + Math.round(column) - 1];
+			});
+			this.irBoxes = { projection, pixels };
+		}
+		const boxes = this.irBoxes.pixels;
+		return this.points.map((point, i) => {
+			const [lines, columns] = cloudShift(ir, point.lat, point.long, observed, CLOUD_HEIGHT_KM, views[i]);
+			let total = 0;
+			let count = 0;
+			for (const position of boxes[i]) {
+				const line = Math.floor(position / ir.columns) + lines;
+				const column = (position % ir.columns) + columns;
+				if (line < 0 || line >= ir.lines || column < 0 || column >= ir.columns) continue;
+				const kelvin = brightnessTemperature(ir, line, column);
+				if (kelvin === null) continue;
+				total += kelvin;
+				count++;
+			}
+			return count === 0 ? null : cloudTopKm(total / count, observed);
+		});
 	}
 
 	private async slot(time: string): Promise<SlotHistory> {
@@ -617,6 +689,11 @@ class Run {
 		}
 		return day;
 	}
+}
+
+function projectionKey(segment: Segment): string {
+	const { subLongitude, columnFactor, lineFactor, columnOffset, lineOffset, firstLine, columns } = segment;
+	return [subLongitude, columnFactor, lineFactor, columnOffset, lineOffset, firstLine, columns].join();
 }
 
 function utcDate(time: number): string {
