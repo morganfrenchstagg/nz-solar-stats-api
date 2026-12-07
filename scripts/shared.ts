@@ -4,17 +4,17 @@ import {
 	blendIrradiance,
 	FORECAST_MODELS,
 	meanOfModels,
+	openMeteoPixels,
 	resample,
 	skyFactors,
 	smoothReadings,
 	STEP_MS,
 	stepsThrough,
 	TEMPERATURE_MODEL,
-	type Pixel,
-	type WeatherPoints,
 } from "../src/production/blend.ts";
 import { estimateOutputMw, type SolarCapacity } from "../src/production/estimate.ts";
 import { type Sky, type Sun, sunAt } from "../src/production/solar.ts";
+import type { Pixel, WeatherPoints } from "../src/weatherPoints.ts";
 
 // Days are classed by their clearness index: the share of top-of-atmosphere
 // sunlight that reached the ground.
@@ -50,8 +50,8 @@ export interface SatellitePoints {
 }
 
 // A GXP's points as the API's fallback asks Open-Meteo for them.
-export function openMeteoPoints({ forecast, openMeteoPixels }: WeatherPoints): SatellitePoints {
-	return { forecast, pixels: openMeteoPixels };
+export function openMeteoPoints({ forecast, pixels }: WeatherPoints, capacityMw: number): SatellitePoints {
+	return { forecast, pixels: openMeteoPixels(pixels, capacityMw) };
 }
 
 // Weather every 10 minutes (STEP_MS) for a GXP or site, a day either side of

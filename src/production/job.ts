@@ -1,9 +1,12 @@
 import { capacityAt, type CapacityMonth } from "./capacity";
 import { dashboardReadings, type HttpRequest, socketHttp } from "./dashboard";
+import { openMeteoPixels } from "./blend";
 import { estimateProduction, type MeteredFarm, round } from "./estimate";
-import { gxpWeatherPoints, POPULATION_SOURCE } from "./locations";
 import { latestRanuiReading, RANUI, ranuiFarm, ranuiReadingsOn, storeRanuiReadings } from "./ranui";
-import { ARCHIVE_MODEL, type DayWeather, getWeather, nzDate, previousDate, type WeatherLocation } from "./weather";
+import { ARCHIVE_MODEL, type DayWeather, getWeather, type WeatherLocation } from "./weather";
+import { type HimawariReadingsSource, himawariReadings } from "../himawari/readings";
+import { nzDate, previousDate } from "../nzTime";
+import { gxpWeatherPoints, POPULATION_SOURCE } from "../weatherPoints";
 
 // No GXP had solar by the date, or the capacity job hasn't run yet.
 export class NoCapacityError extends Error {}
@@ -24,6 +27,7 @@ export async function runProductionJob(
 	env: Env,
 	now = new Date(),
 	dashboard: HttpRequest | null = env.RANUI_DASHBOARD ? socketHttp(env.RANUI_DASHBOARD) : null,
+	himawari: HimawariReadingsSource = himawariReadings(env.DATASET),
 ): Promise<string[]> {
 	const today = nzDate(now);
 	const stored: string[] = [];
@@ -40,7 +44,7 @@ export async function runProductionJob(
 	// Each day is stored on its own, so one failing doesn't hold up the other.
 	for (const date of [previousDate(today), today]) {
 		try {
-			const estimate = await estimateDay(env.DB, env.DATASET, date, now);
+			const estimate = await estimateDay(env.DB, himawari, date, now);
 			await env.DATASET.put(estimateKey(date), JSON.stringify(estimate), {
 				httpMetadata: { contentType: "application/json" },
 			});
@@ -67,7 +71,7 @@ export async function storeDashboardReadings(db: D1Database, dashboard: HttpRequ
 
 // Every GXP's distributed solar output through an NZ date, and at `now` if
 // it's today.
-export async function estimateDay(db: D1Database, bucket: R2Bucket, date: string, now: Date) {
+export async function estimateDay(db: D1Database, himawari: HimawariReadingsSource, date: string, now: Date) {
 	// Each GXP's recent month-end snapshots: its capacity on the date is the
 	// latest plus growth since at its recent rate (see production/capacity.ts).
 	const { results: months } = await db
@@ -88,7 +92,7 @@ export async function estimateDay(db: D1Database, bucket: R2Bucket, date: string
 		.all<{ gxp: string; farmMw: number }>();
 	const capacity = gxpCapacities(months, new Map(farms.map((farm) => [farm.gxp, farm.farmMw])), date);
 
-	const { weather, forecastOnly } = await getWeather(db, bucket, capacity.gxps.map(weatherLocation), date, now);
+	const { weather, forecastOnly } = await getWeather(db, himawari, capacity.gxps.map(weatherLocation), date, now);
 	const ranui = ranuiFarm(date, await ranuiReadingsOn(db, date));
 	const at = date === nzDate(now) ? now : null;
 	return productionEstimate(date, capacity, weather, at, now, ranui ? [ranui] : [], forecastOnly);
@@ -148,7 +152,9 @@ export function gxpCapacities(months: GxpCapacityMonth[], farmMw: Map<string, nu
 
 // Where a GXP's weather is taken.
 export function weatherLocation({ gxp, lat, long, distributedMw }: GxpCapacities["gxps"][number]): WeatherLocation {
-	return { id: gxp, ...gxpWeatherPoints(gxp, { lat, long }, distributedMw) };
+	const substation = { lat, long };
+	const points = gxpWeatherPoints(gxp, substation);
+	return { id: gxp, ...points, openMeteoPixels: openMeteoPixels(points.pixels, distributedMw), substation };
 }
 
 // The estimate as stored and served: each GXP's output through the day, and

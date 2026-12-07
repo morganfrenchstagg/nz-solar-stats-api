@@ -5,7 +5,7 @@ import type { EnergyFile } from "../aggregates/energy";
 import { modelFingerprint } from "../aggregates/model";
 import { datesBetween } from "../aggregates/periods";
 import { type EnergyResolution, energyKey, energyPeriod } from "../aggregates/store";
-import { nzDate, previousDate } from "../production/weather";
+import { nzDate, previousDate } from "../nzTime";
 import { AppContext } from "../types";
 import { cacheUntilStale } from "./cacheControl";
 

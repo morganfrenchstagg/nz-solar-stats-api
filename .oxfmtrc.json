@@ -2,9 +2,5 @@
 	"$schema": "./node_modules/oxfmt/configuration_schema.json",
 	"useTabs": true,
 	"printWidth": 120,
-	"ignorePatterns": [
-		"worker-configuration.d.ts",
-		"src/himawari/retrievalTables.json",
-		"src/production/gxpLocations.json"
-	]
+	"ignorePatterns": ["worker-configuration.d.ts", "src/himawari/retrievalTables.json", "src/gxpLocations.json"]
 }

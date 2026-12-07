@@ -147,7 +147,7 @@ export interface IrradianceDay {
 	gxps: Record<string, GxpReadings>;
 }
 
-// A GXP's readings, W/m², where they were taken (see himawariPixels).
+// A GXP's readings, W/m², and the pixels they were taken at (see pixelsKey).
 export interface GxpReadings {
 	pixels: string;
 	ghi: (number | null)[];
@@ -157,11 +157,6 @@ export interface GxpReadings {
 
 export function irradianceKey(date: string): string {
 	return `himawari/irradiance/${date}.json`;
-}
-
-// A pixel as the weather code names its points.
-export function pixelKey({ lat, long }: { lat: number; long: number }): string {
-	return `${lat.toFixed(4)},${long.toFixed(4)}`;
 }
 
 export async function readJson<T>(bucket: R2Bucket, key: string): Promise<T | null> {

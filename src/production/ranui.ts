@@ -1,5 +1,5 @@
 import type { MeteredFarm, Reading } from "./estimate";
-import { nzDate } from "./weather";
+import { nzDate } from "../nzTime";
 
 // Rānui, a solar farm on the distribution network at Blenheim, too small to
 // be dispatched. Its operator's dashboard shows its export every 2 minutes

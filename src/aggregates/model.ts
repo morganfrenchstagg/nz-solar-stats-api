@@ -1,4 +1,4 @@
-import gxpLocations from "../production/gxpLocations.json";
+import gxpLocations from "../gxpLocations.json";
 import { type GxpCapacityMonth, gxpCapacities, productionEstimate, weatherLocation } from "../production/job";
 import { blendWeather, CACHE_FORMAT, type Forecast, type SatelliteDay } from "../production/weather";
 import { dailyEnergy } from "./energy";
@@ -104,7 +104,13 @@ export function referenceDay() {
 		null,
 		new Date(0),
 	);
-	return { locations, estimate, energy: dailyEnergy(estimate) };
+	// Without each GXP's substation, which only says where Himawari's readings
+	// are found, so the fingerprint (and every day's estimate) stays as it was.
+	return {
+		locations: locations.map(({ substation, ...location }) => location),
+		estimate,
+		energy: dailyEnergy(estimate),
+	};
 }
 
 // Short enough to store against every day.

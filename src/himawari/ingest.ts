@@ -26,8 +26,8 @@
 // reflectances standing in for backgrounds until enough have been. Before,
 // every scan was read again with backgrounds only from those that had been,
 // which left the day's readings empty for the hour it took to read four days.
-import { gxpWeatherPoints } from "../production/locations";
-import { himawariPixels, nzDate } from "../production/weather";
+import { nzDate } from "../nzTime";
+import { gxpWeatherPoints, pixelsKey, pointKey } from "../weatherPoints";
 import { bunzip2 } from "./bzip2";
 import { albedo, brightnessTemperature, lineColumn, observedAt, parseSegment, pixelsInBox, type Segment } from "./hsd";
 import {
@@ -60,7 +60,6 @@ import {
 	LABEL_DELAY_MS,
 	NO_READING,
 	PIXELS_KEY,
-	pixelKey,
 	readJson,
 	REFLECTANCE_SCALE,
 	RETRIEVAL_VERSION,
@@ -245,7 +244,7 @@ function isDaylight(scan: number): boolean {
 
 interface GxpPixels {
 	id: string;
-	// As stored with its readings (see himawariPixels).
+	// As stored with its readings (see pixelsKey).
 	takenAt: string;
 	pixels: { lat: number; long: number; weight: number }[];
 }
@@ -256,8 +255,8 @@ async function gxpPixels(db: D1Database): Promise<GxpPixels[]> {
 		.prepare("SELECT site_id AS gxp, lat, long FROM gxps ORDER BY site_id")
 		.all<{ gxp: string; lat: number; long: number }>();
 	return results.map(({ gxp, lat, long }) => {
-		const location = { id: gxp, ...gxpWeatherPoints(gxp, { lat, long }, Infinity) };
-		return { id: gxp, takenAt: himawariPixels(location), pixels: location.pixels };
+		const { pixels } = gxpWeatherPoints(gxp, { lat, long });
+		return { id: gxp, takenAt: pixelsKey(pixels), pixels };
 	});
 }
 
@@ -301,7 +300,7 @@ class Run {
 		const points = new Map<string, { lat: number; long: number; index: number }>();
 		for (const gxp of this.gxps) {
 			for (const pixel of gxp.pixels) {
-				const key = pixelKey(pixel);
+				const key = pointKey(pixel);
 				if (!index.has(key)) {
 					index.set(key, registry.length);
 					registry.push(key);

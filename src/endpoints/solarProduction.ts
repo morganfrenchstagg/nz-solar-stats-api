@@ -2,7 +2,7 @@ import { contentJson, NotFoundException, OpenAPIRoute } from "chanfana";
 import { z } from "zod";
 import { tenMinuteKey } from "../aggregates/store";
 import { estimateKey } from "../production/job";
-import { nzDate, previousDate } from "../production/weather";
+import { nzDate, previousDate } from "../nzTime";
 import { AppContext } from "../types";
 import { cacheUntilStale } from "./cacheControl";
 
