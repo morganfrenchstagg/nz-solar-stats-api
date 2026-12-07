@@ -10,7 +10,7 @@ import {
 	trackerFacing,
 } from "../../scripts/himawari.ts";
 import { parseSegment } from "../../src/himawari/hsd";
-import { buildSegment, countFor } from "../himawari/segment";
+import { buildSegment, countFor, countForKelvin } from "../himawari/segment";
 
 const SCANNED_AT = Date.parse("2026-12-02T00:08:00Z");
 const segment = parseSegment(buildSegment(countFor(0.3), SCANNED_AT));
@@ -29,49 +29,11 @@ describe("the scan cache", () => {
 });
 
 describe("the infrared scan cache", () => {
-	// Band 13's calibration on 15 January 2026.
-	const B13 = {
-		wavelength: 10.4074,
-		gain: -0.0037525074318633814,
-		constant: 15.197657722429469,
-		c0: -0.118260812197365,
-		c1: 1.00101143081895,
-		c2: -1.80800453227613e-6,
-	};
-	const [c, h, k] = [299792458, 6.62606957e-34, 1.3806488e-23];
-	// The count band 13 reads at a brightness temperature: the band's
-	// correction undone, then Planck's law at its central wavelength.
-	const countAt = (kelvin: number) => {
-		const effective = (-B13.c1 + Math.sqrt(B13.c1 ** 2 - 4 * B13.c2 * (B13.c0 - kelvin))) / (2 * B13.c2);
-		const metres = B13.wavelength * 1e-6;
-		const radiance = (2 * h * c * c) / (metres ** 5 * (Math.exp((h * c) / (metres * k * effective)) - 1)) / 1e6;
-		return Math.round((radiance - B13.constant) / B13.gain);
-	};
-	const infrared = (count: number) => {
-		const bytes = buildSegment(count, SCANNED_AT);
-		const view = new DataView(bytes.buffer);
-		let block = 0;
-		while (view.getUint8(block) !== 5) block += view.getUint16(block + 1, true);
-		view.setUint16(block + 3, 13, true);
-		view.setUint16(block + 13, 12, true);
-		const set = (offset: number, value: number) => view.setFloat64(block + offset, value, true);
-		[
-			[5, B13.wavelength],
-			[19, B13.gain],
-			[27, B13.constant],
-			[35, B13.c0],
-			[43, B13.c1],
-			[51, B13.c2],
-			[83, c],
-			[91, h],
-			[99, k],
-		].forEach(([o, v]) => set(o, v));
-		return parseSegment(bytes);
-	};
+	const infrared = (count: number) => parseSegment(buildSegment(count, SCANNED_AT, { infrared: true }));
 
 	it("keeps an infrared band's calibration and reads brightness temperatures", () => {
 		for (const kelvin of [220, 260, 300]) {
-			const scan = decodeIrScan(encodeIrScan(infrared(countAt(kelvin)), [0, 7, 4000]));
+			const scan = decodeIrScan(encodeIrScan(infrared(countForKelvin(kelvin)), [0, 7, 4000]));
 			expect(scan.observed).toHaveLength(2);
 			expect(brightnessTemperature(scan, 2)).toBeCloseTo(kelvin, 1);
 		}

@@ -1,10 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { bunzip2 } from "../../src/himawari/bzip2";
-import { albedo, latLong, lineColumn, observedAt, parseSegment, pixelsInBox } from "../../src/himawari/hsd";
-import { CLEAR_SEGMENT_BZ2, fromBase64, SOUTH_CLOUD_SEGMENT_BZ2 } from "./fixtures";
+import {
+	albedo,
+	brightnessTemperature,
+	latLong,
+	lineColumn,
+	observedAt,
+	parseSegment,
+	pixelsInBox,
+} from "../../src/himawari/hsd";
+import {
+	CLEAR_SEGMENT_BZ2,
+	COLD_IR_SEGMENT_BZ2,
+	fromBase64,
+	SOUTH_CLOUD_SEGMENT_BZ2,
+	WARM_IR_SEGMENT_BZ2,
+} from "./fixtures";
 import {
 	buildSegment,
 	countFor,
+	countForKelvin,
 	SEGMENT_COLUMNS,
 	SEGMENT_FIRST_COLUMN,
 	SEGMENT_FIRST_LINE,
@@ -39,6 +54,15 @@ describe("parseSegment", () => {
 		);
 	});
 
+	it("is what the bzip2'd band 13 fixtures hold", () => {
+		expect(bunzip2(fromBase64(WARM_IR_SEGMENT_BZ2))).toEqual(
+			buildSegment(countForKelvin(292), SCANNED_AT, { infrared: true }),
+		);
+		expect(bunzip2(fromBase64(COLD_IR_SEGMENT_BZ2))).toEqual(
+			buildSegment(countForKelvin(230), SCANNED_AT, { infrared: true }),
+		);
+	});
+
 	it("rejects a file cut short", () => {
 		expect(() => parseSegment(buildSegment(1, SCANNED_AT).subarray(0, 5000))).toThrow("cut short");
 	});
@@ -51,6 +75,30 @@ describe("albedo", () => {
 
 	it("is null for error counts", () => {
 		expect(albedo(parseSegment(buildSegment(2046, SCANNED_AT)), 0, 0)).toBeNull();
+	});
+});
+
+describe("brightnessTemperature", () => {
+	const infrared = (count: number) => parseSegment(buildSegment(count, SCANNED_AT, { infrared: true }));
+
+	it("calibrates an infrared band's counts to temperatures", () => {
+		for (const kelvin of [220, 260, 300])
+			expect(brightnessTemperature(infrared(countForKelvin(kelvin)), 5, 7)).toBeCloseTo(kelvin, 1);
+	});
+
+	it("is null for error counts", () => {
+		expect(brightnessTemperature(infrared(4095), 0, 0)).toBeNull();
+	});
+
+	it("is only for infrared bands", () => {
+		expect(() => brightnessTemperature(segment, 0, 0)).toThrow("isn't infrared");
+	});
+
+	it("puts band 13's 2 km grid over the same ground as band 2's", () => {
+		const coarse = lineColumn(infrared(0), -43.53, 172.64);
+		const fine = lineColumn(segment, -43.53, 172.64);
+		expect(coarse.line * 2).toBeCloseTo(fine.line, -0.5);
+		expect((coarse.column + 3849) * 2).toBeCloseTo(fine.column + SEGMENT_FIRST_COLUMN - 1, -0.5);
 	});
 });
 

@@ -3,6 +3,8 @@ import { parseSegment } from "../../src/himawari/hsd";
 import {
 	CLOUD_HEIGHT_KM,
 	cloudShift,
+	cloudTopKm,
+	MAX_CLOUD_TOP_KM,
 	SUB_LONGITUDE_DEG,
 	scatteringAngle,
 	viewGeometry,
@@ -19,6 +21,24 @@ describe("viewGeometry", () => {
 		expect(zenithDeg).toBeLessThan(62);
 		expect(towards[0]).toBeLessThan(0);
 		expect(towards[1]).toBeGreaterThan(0);
+	});
+});
+
+describe("cloudTopKm", () => {
+	const january = Date.parse("2027-01-15T00:00:00Z");
+	const july = Date.parse("2026-07-15T00:00:00Z");
+
+	it("puts a cloud's top higher the colder it is than the month's air", () => {
+		// 19 °C in January.
+		expect(cloudTopKm(292.15 - 13, january)).toBeCloseTo(2, 5);
+		expect(cloudTopKm(292.15 - 26, january)).toBeCloseTo(4, 5);
+		// July's air is 8 °C colder, so the same cloud is lower.
+		expect(cloudTopKm(292.15 - 26, july)).toBeCloseTo(4 - 8.1 / 6.5, 5);
+	});
+
+	it("keeps tops between the ground and MAX_CLOUD_TOP_KM", () => {
+		expect(cloudTopKm(300, january)).toBe(0);
+		expect(cloudTopKm(210, january)).toBe(MAX_CLOUD_TOP_KM);
 	});
 });
 

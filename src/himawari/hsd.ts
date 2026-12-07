@@ -19,12 +19,28 @@ export interface Segment {
 	lineOffset: number;
 	band: number;
 	validBits: number;
-	// Count → radiance (gain × count + constant) → albedo (× albedoFactor).
+	// Count → radiance (gain × count + constant) → albedo (× albedoFactor),
+	// in the visible and near-infrared bands (1–6).
 	gain: number;
 	constant: number;
 	albedoFactor: number;
+	// Radiance → brightness temperature, in the infrared bands (7–16).
+	infrared?: Infrared;
 	// When lines were scanned: [line, epoch ms], in line order.
 	observed: [number, number][];
+}
+
+// The Planck function's inverse at the band's central wavelength (µm), with
+// the constants JMA give, and their correction from that to the band's
+// brightness temperature (c0 + c1 T + c2 T²).
+export interface Infrared {
+	wavelength: number;
+	c0: number;
+	c1: number;
+	c2: number;
+	lightSpeed: number;
+	planck: number;
+	boltzmann: number;
 }
 
 // What finding a latitude and longitude in the full disk takes.
@@ -78,6 +94,18 @@ export function parseSegment(bytes: Uint8Array): Segment {
 		albedoFactor: view.getFloat64(b5 + 35, true),
 		observed,
 	};
+	if (segment.band >= 7) {
+		const float = (offset: number) => view.getFloat64(b5 + offset, true);
+		segment.infrared = {
+			wavelength: float(5),
+			c0: float(35),
+			c1: float(43),
+			c2: float(51),
+			lightSpeed: float(83),
+			planck: float(91),
+			boltzmann: float(99),
+		};
+	}
 	if (bytes.length < segment.headerLength + segment.columns * segment.lines * 2)
 		throw new Error("HSD file is cut short");
 	return segment;
@@ -89,6 +117,25 @@ export function albedo(segment: Segment, row: number, column: number): number | 
 	const count = segment.view.getUint16(segment.headerLength + 2 * (row * segment.columns + column), true);
 	if (count >= (1 << segment.validBits) - 2) return null;
 	return (segment.gain * count + segment.constant) * segment.albedoFactor;
+}
+
+// A pixel's brightness temperature, K, in an infrared band, or null if it's
+// flagged as an error or outside the scan.
+export function brightnessTemperature(segment: Segment, row: number, column: number): number | null {
+	const { infrared } = segment;
+	if (!infrared) throw new Error(`Band ${segment.band} isn't infrared`);
+	const count = segment.view.getUint16(segment.headerLength + 2 * (row * segment.columns + column), true);
+	if (count >= (1 << segment.validBits) - 2) return null;
+	const radiance = segment.gain * count + segment.constant;
+	return radiance > 0 ? temperatureOf(infrared, radiance) : null;
+}
+
+// The brightness temperature, K, of a radiance (W m⁻² sr⁻¹ µm⁻¹).
+export function temperatureOf(infrared: Infrared, radiance: number): number {
+	const { lightSpeed: c, planck: h, boltzmann: k } = infrared;
+	const metres = infrared.wavelength * 1e-6;
+	const effective = (h * c) / (k * metres) / Math.log((2 * h * c * c) / (metres ** 5 * radiance * 1e6) + 1);
+	return infrared.c0 + infrared.c1 * effective + infrared.c2 * effective * effective;
 }
 
 // When a full-disk line was scanned, epoch ms.

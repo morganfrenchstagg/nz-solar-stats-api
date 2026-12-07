@@ -18,8 +18,9 @@
 		// deploy starts with nothing cached.
 		"enabled": true,
 	},
-	// The Himawari job decompresses about a second's worth of scan each, up to
-	// 60 a run while it works through the backlog (src/himawari/ingest.ts).
+	// The Himawari job decompresses about 1.3 seconds' worth of scan each
+	// (bands 2 and 13), up to 60 a run while it works through the backlog
+	// (src/himawari/ingest.ts).
 	"limits": {
 		"cpu_ms": 120000,
 	},

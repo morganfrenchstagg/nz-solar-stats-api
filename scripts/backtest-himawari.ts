@@ -16,8 +16,9 @@
 //
 // --height lists cloud heights (km) to compare: each farm's box is read where
 // the cloud shading it would be seen, if it were that high, as the job reads
-// every pixel's with clouds 1.5 km up (src/himawari/parallax.ts); 0 reads the
-// box over the farm.
+// every pixel's with clouds 1.5 km up when it hasn't band 13
+// (src/himawari/parallax.ts); 0 reads the box over the farm. With band 13,
+// the job reads them as --ir and --bt-height 6 do.
 // --jaxa adds JAXA's readings from Open-Meteo, and keeps every row to the
 // days it has whole (Open-Meteo has had none since 20 November 2026).
 //
@@ -54,14 +55,19 @@
 // --ir <dir> reads band 13 (10.4 µm infrared) from scans kept by
 // `himawari-scans -- --band 13 --like <this cache>`, as each site's
 // brightness temperature where its first height's box is read. With
-// --bt-height <km> it adds a variant that reads cloudy scans (a cloud index
-// of at least --bt-cloudy, default 0.2, at the first height) at whichever
+// --bt-height <km> it adds a variant that reads each scan at whichever
 // --height is nearest the cloud's top: how much colder it is than the air
-// near the ground (the forecast's, or --bt-air °C), at 6.5 K a km, up to
-// <km>. Each height's box keeps its own background. Against PVOutput roofs
-// and farms, December–February and June–August 2026, then April and
-// November held out, it cut the 10-minute to hourly misses by 0.1–0.3
-// points (--height 1.5,0,0.5,1,2,2.5,3,4,5,6 --bt-height 6).
+// near the ground, at 6.5 K a km, up to <km>. That's as the job reads them
+// (--height 1.5,0,0.5,1,2,2.5,3,4,5,6 --bt-height 6), with the air as New
+// Zealand's for the month (cloudTopKm). Against PVOutput roofs and farms,
+// December–February and June–August 2026, then April and November held
+// out, it cut the 10-minute to hourly misses by 0.15–0.35 points. Before that
+// was settled: --bt-air <°C> takes the air as that, or "forecast" as the
+// forecast's at the site; --bt-background "own" or "first" moves only cloudy
+// scans (a cloud index of at least --bt-cloudy, default 0.2, at the first
+// height), set against the background of the box read or the first
+// height's, rather than one history of what was read ("read"). Both did
+// about as well, the forecast's air no better.
 //
 // Options: --from and --to (NZ dates; default the 14 days to yesterday),
 // --height (default 1.5), --max-tan-zenith (how far the shadow's taken to
@@ -76,12 +82,20 @@
 // Kōwhai Park, Puna Komaru, Dannevirke: the first two commissioning through
 // November 2026, and Dannevirke held to 1–2 MW for hours of clear sky some
 // mornings), --cache <dir> (default .cache/himawari), --ir <dir>,
-// --bt-height <km>, --bt-cloudy <index>, --bt-air <°C>.
+// --bt-height <km>, --bt-air <°C|forecast>, --bt-background <read|own|first>,
+// --bt-cloudy <index>.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lineColumn, observedAt, pixelsInBox, type Segment } from "../src/himawari/hsd.ts";
-import { CLOUD_HEIGHT_KM, cloudShift, scatteringAngle, viewGeometry } from "../src/himawari/parallax.ts";
+import {
+	CLOUD_HEIGHT_KM,
+	cloudShift,
+	cloudTopKm,
+	LAPSE_K_PER_KM,
+	scatteringAngle,
+	viewGeometry,
+} from "../src/himawari/parallax.ts";
 import {
 	background,
 	BACKGROUND_DAYS,
@@ -172,10 +186,14 @@ const rowsTo = option("rows", "");
 const irCache = option("ir", "");
 const btCap = option("bt-height", "");
 const btCloudy = Number(option("bt-cloudy", "0.2"));
-const btAir = option("bt-air", "");
-// How fast the air cools with height, for a cloud top's height from how much
-// colder than the air near the ground it is.
-const LAPSE_K_PER_KM = 6.5;
+// The air's temperature near the ground, for how high a cloud's top is: NZ's
+// for the month, as the job takes it, the forecast's, or a fixed °C.
+const btAir = option("bt-air", "monthly");
+// Which background a scan read at the cloud top's height is set against:
+// "read" one history of every scan as read at its top's height, as the job
+// keeps; or, moving only cloudy scans, "own" the background of the box read,
+// or "first" the first height's box's.
+const btBackground = option("bt-background", "read");
 // Tables to try in place of the API's: any of its parts, and optionally
 // "months", a set for each NZ month ("2026-01") used for that month's scans
 // (fitted without it, to score it held out).
@@ -195,14 +213,13 @@ const skip = new Set(
 		.split(",")
 		.filter(Boolean),
 );
-if (
-	from > to ||
-	heights.some((h) => !(h >= 0)) ||
-	!existsSync(join(cache, "pixels.json")) ||
-	(btCap !== "" && !irCache)
-) {
+const badBt =
+	(btCap !== "" && !irCache) ||
+	!["read", "own", "first"].includes(btBackground) ||
+	!(btAir === "monthly" || btAir === "forecast" || Number.isFinite(Number(btAir)));
+if (from > to || heights.some((h) => !(h >= 0)) || !existsSync(join(cache, "pixels.json")) || badBt) {
 	console.error(
-		"Usage: npm run backtest:himawari -- [--from date] [--to date] [--height km,km...] [--max-tan-zenith n] [--rows prefix] [--tables file] [--jaxa] [--roofs] [--pvoutput dir] [--skip site,site] [--cache dir] [--ir dir [--bt-height km] [--bt-cloudy index] [--bt-air °C]]",
+		"Usage: npm run backtest:himawari -- [--from date] [--to date] [--height km,km...] [--max-tan-zenith n] [--rows prefix] [--tables file] [--jaxa] [--roofs] [--pvoutput dir] [--skip site,site] [--cache dir] [--ir dir [--bt-height km] [--bt-air °C|forecast] [--bt-background read|own|first] [--bt-cloudy index]]",
 	);
 	if (!existsSync(join(cache, "pixels.json")))
 		console.error(`No scans kept in ${cache}: run npm run himawari-scans first.`);
@@ -492,7 +509,29 @@ function backgroundAt(reflectance: Float64Array, k: number): number | null {
 // the cloud top's from B13, up to `cap` km, each against its own background.
 function retrieve(site: Site, h: number, temperatureC: number[], index?: Float64Array, cap?: number): Sky[] {
 	const out: Sky[] = [];
-	const reflectance = site.reflectance[h];
+	// The height nearest the cloud top's at scan k, if B13 has it.
+	const topAt = (k: number): number | null => {
+		if (Number.isNaN(site.bt[k])) return null;
+		const top =
+			btAir === "monthly"
+				? Math.min(cloudTopKm(site.bt[k], observed[k]), cap!)
+				: Math.min(
+						Math.max(
+							((btAir === "forecast" ? temperatureC[k] : Number(btAir)) + 273.15 - site.bt[k]) / LAPSE_K_PER_KM,
+							0,
+						),
+						cap!,
+					);
+		return heights.reduce((best, height, i) => (Math.abs(height - top) < Math.abs(heights[best] - top) ? i : best), h);
+	};
+	let reflectance = site.reflectance[h];
+	const asRead = cap !== undefined && btBackground === "read";
+	if (asRead) {
+		reflectance = reflectance.map((value, k) => {
+			const j = topAt(k);
+			return j === null ? value : site.reflectance[j][k];
+		});
+	}
 	for (let k = 0; k < T; k++) {
 		out.push({ ghiWm2: Number.NaN, dniWm2: Number.NaN, dhiWm2: Number.NaN });
 		if (Number.isNaN(reflectance[k])) continue;
@@ -500,15 +539,14 @@ function retrieve(site: Site, h: number, temperatureC: number[], index?: Float64
 		let base = backgroundAt(reflectance, k);
 		if (base === null) continue;
 		const tables = monthTables.get(dates[k].slice(0, 7)) ?? allTables;
-		if (cap !== undefined && !Number.isNaN(site.bt[k]) && cloudIndex(read, base, tables) >= btCloudy) {
-			const air = btAir === "" ? temperatureC[k] : Number(btAir);
-			const top = Math.min(Math.max((air + 273.15 - site.bt[k]) / LAPSE_K_PER_KM, 0), cap);
-			const j = heights.reduce(
-				(best, height, i) => (Math.abs(height - top) < Math.abs(heights[best] - top) ? i : best),
-				h,
-			);
+		const j = cap === undefined || asRead ? null : topAt(k);
+		if (j !== null && cloudIndex(read, base, tables) >= btCloudy) {
 			const there = site.reflectance[j][k];
-			const thereBase = Number.isNaN(there) ? null : backgroundAt(site.reflectance[j], k);
+			const thereBase = Number.isNaN(there)
+				? null
+				: btBackground === "first"
+					? base
+					: backgroundAt(site.reflectance[j], k);
 			if (thereBase !== null) [read, base] = [there, thereBase];
 		}
 		const scattering = scatteringAngle(site.view, observed[k], site.lat, site.long);
@@ -622,7 +660,7 @@ if (withJaxa) {
 
 const variants = [
 	...heights.map((height) =>
-		height === CLOUD_HEIGHT_KM ? "the API's retrieval" : height === 0 ? "no parallax" : `cloud ${height} km up`,
+		height === CLOUD_HEIGHT_KM ? "the API's without band 13" : height === 0 ? "no parallax" : `cloud ${height} km up`,
 	),
 	...(btCap ? [`cloud top from B13, ≤${btCap} km`] : []),
 	...(jaxa ? ["JAXA (Open-Meteo)"] : []),

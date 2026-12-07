@@ -22,13 +22,21 @@ import {
 	RETRIEVAL_VERSION,
 	type SlotHistory,
 	STATE_KEY,
+	updateRetrieval,
 	writeJson,
 } from "../../src/himawari/store";
 import worker from "../../src/index";
 import { gxpWeatherPoints } from "../../src/production/locations";
 import { himawariPixels, himawariSatellite, type WeatherLocation } from "../../src/production/weather";
 import { CRONS } from "../../src/schedule";
-import { CLEAR_SEGMENT_BZ2, CLOUDY_SEGMENT_BZ2, fromBase64, SOUTH_CLOUD_SEGMENT_BZ2 } from "./fixtures";
+import {
+	CLEAR_SEGMENT_BZ2,
+	CLOUDY_SEGMENT_BZ2,
+	COLD_IR_SEGMENT_BZ2,
+	fromBase64,
+	SOUTH_CLOUD_SEGMENT_BZ2,
+	WARM_IR_SEGMENT_BZ2,
+} from "./fixtures";
 
 // The fixtures' scan: 1pm in NZ on 2 December 2026.
 const SCAN = Date.parse("2026-12-02T00:00:00Z");
@@ -37,27 +45,33 @@ const DAY = 24 * 60 * MINUTE;
 const CLEAR = fromBase64(CLEAR_SEGMENT_BZ2);
 const CLOUDY = fromBase64(CLOUDY_SEGMENT_BZ2);
 const SOUTH_CLOUD = fromBase64(SOUTH_CLOUD_SEGMENT_BZ2);
+const WARM_IR = fromBase64(WARM_IR_SEGMENT_BZ2);
+const COLD_IR = fromBase64(COLD_IR_SEGMENT_BZ2);
 const ISLINGTON: WeatherLocation = { id: "ISL", ...gxpWeatherPoints("ISL", { lat: -43.55, long: 172.48 }, 100) };
 const KEYS = ISLINGTON.pixels.map(pixelKey);
 
-// Serves each scan's segment 9 as `scene` has it: a file, or a status.
-function mockBucket(scene: (scan: number) => Uint8Array | number = () => CLEAR) {
+// Serves each scan's segment 9 as `scene` has it, a file or a status, and
+// band 13's as `infrared` has it.
+function mockBucket(
+	scene: (scan: number) => Uint8Array | number = () => CLEAR,
+	infrared: (scan: number) => Uint8Array | number = () => WARM_IR,
+) {
 	return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 		const url = String(input instanceof Request ? input.url : input);
-		const [, date, time] = url.match(/HS_H09_(\d{8})_(\d{4})_B02_FLDK_R10_S0910\.DAT\.bz2$/)!;
+		const [, date, time, band] = url.match(/HS_H09_(\d{8})_(\d{4})_B(02|13)_FLDK_R[12]0_S0910\.DAT\.bz2$/)!;
 		const scan = Date.parse(
 			`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}T${time.slice(0, 2)}:${time.slice(2)}:00Z`,
 		);
-		const result = scene(scan);
+		const result = (band === "02" ? scene : infrared)(scan);
 		return typeof result === "number" ? new Response("", { status: result }) : new Response(result);
 	});
 }
 
-// The scans read, leaving out checks for whether one has landed.
-const scansFetched = (fetch: ReturnType<typeof mockBucket>) =>
+// The scans read, leaving out checks for whether one has landed, and band 13.
+const scansFetched = (fetch: ReturnType<typeof mockBucket>, band = "02") =>
 	fetch.mock.calls
-		.filter(([, init]) => init?.method !== "HEAD")
-		.map(([input]) => String(input).match(/_(\d{4})_B02/)![1]);
+		.filter(([input, init]) => init?.method !== "HEAD" && String(input).includes(`_B${band}_`))
+		.map(([input]) => String(input).match(/_(\d{4})_B\d\d_/)![1]);
 
 const run = (now: number, options: { start?: number; maxScans?: number } = {}) =>
 	readHimawariScans(env, new Date(now), options);
@@ -122,6 +136,14 @@ async function seedHistory() {
 		retrieval: RETRIEVAL_VERSION,
 	};
 	await writeJson(env.DATASET, STATE_KEY, seeded);
+}
+
+// As if what's kept of each scan was kept as now, but the sunlight was worked
+// out from it differently.
+async function onlyWorkedOutDifferently() {
+	const before = { ...(await state())!, retrieval: RETRIEVAL_VERSION - 1 };
+	updateRetrieval(before, RETRIEVAL_VERSION, RETRIEVAL_VERSION - 1);
+	await writeJson(env.DATASET, STATE_KEY, before);
 }
 
 beforeEach(async () => {
@@ -281,17 +303,37 @@ describe("readHimawariScans", () => {
 		expect(ghi[0]! / expectedGhi(CLEAR)).toBeLessThan(0.4);
 	});
 
-	it("reads each pixel's box where the cloud shading it would be seen", async () => {
-		await seedHistory();
+	it("reads each pixel's box where the cloud shading it would be seen, as high as band 13 has its top", async () => {
 		// Cloud just south of every box read straight down, so reading straight
-		// down would see clear sky. Seen from the north-west, cloud over
+		// down would see clear sky. Seen from the north-west, cloud 1.5 km over
 		// Islington shows a line south and a column east, so its two southern
-		// pixels see some of it.
-		mockBucket(() => SOUTH_CLOUD);
-		await run(SCAN + 20 * MINUTE);
-		const [ghi] = (await dayOf()).gxps.ISL.ghi;
-		expect(ghi).toBeLessThan(expectedGhi(CLEAR));
-		expect(ghi).toBeGreaterThan(expectedGhi(CLOUDY));
+		// pixels see some of it; cloud 6 km up, further still.
+		const ghiWith = async (infrared: Uint8Array | number) => {
+			await seedHistory();
+			mockBucket(
+				() => SOUTH_CLOUD,
+				() => infrared,
+			);
+			await run(SCAN + 20 * MINUTE);
+			vi.restoreAllMocks();
+			return (await dayOf()).gxps.ISL.ghi[0]!;
+		};
+		// As warm as the air: the ground, read straight down.
+		expect(await ghiWith(WARM_IR)).toBe(expectedGhi(CLEAR));
+		// No band 13: CLOUD_HEIGHT_KM up.
+		const lower = await ghiWith(404);
+		expect(lower).toBeLessThan(expectedGhi(CLEAR));
+		expect(lower).toBeGreaterThan(expectedGhi(CLOUDY));
+		const higher = await ghiWith(COLD_IR);
+		expect(higher).toBeLessThan(lower);
+		expect(higher).toBeGreaterThanOrEqual(expectedGhi(CLOUDY));
+	});
+
+	it("reads band 13 with each scan", async () => {
+		const fetch = mockBucket();
+		await run(SCAN + 30 * MINUTE, { start: SCAN - 20 * MINUTE });
+		expect(scansFetched(fetch, "13")).toEqual(scansFetched(fetch));
+		expect(scansFetched(fetch)).toEqual(["0010", "0000", "2350", "2340"]);
 	});
 
 	it("reads every scan again, newest first, when the way it reads them changes", async () => {
@@ -338,7 +380,7 @@ describe("readHimawariScans", () => {
 		const row = before.times.indexOf(SCAN + LABEL_DELAY_MS);
 		before.gxps.ISL.ghi[row] = 1;
 		await writeJson(env.DATASET, irradianceKey("2026-12-02"), before);
-		await writeJson(env.DATASET, STATE_KEY, { ...(await state())!, retrieval: REFLECTANCE_VERSION });
+		await onlyWorkedOutDifferently();
 		fetch.mockClear();
 
 		expect(await run(SCAN + 20 * MINUTE)).toMatchObject({ read: 0, recomputed: 1, rework: null });
@@ -354,7 +396,7 @@ describe("readHimawariScans", () => {
 		await writeJson(env.DATASET, STATE_KEY, { ...seeded, live: SCAN - 3 * SCAN_MS });
 		mockBucket();
 		await run(SCAN + 20 * MINUTE, { maxScans: 1000 });
-		await writeJson(env.DATASET, STATE_KEY, { ...(await state())!, retrieval: REFLECTANCE_VERSION });
+		await onlyWorkedOutDifferently();
 
 		const reworked = await readHimawariScans(env, new Date(SCAN + 20 * MINUTE), { maxRecomputed: 2 });
 		expect(reworked).toMatchObject({ recomputed: 2, rework: "2026-12-01T23:40:00.000Z" });
@@ -415,6 +457,45 @@ describe("readHimawariScans", () => {
 		const fetch = mockBucket();
 		expect(await run(SCAN + 30 * MINUTE, { start: SCAN - 30 * MINUTE })).toMatchObject({ read: 0 });
 		expect(fetch).not.toHaveBeenCalled();
+	});
+});
+
+describe("updateRetrieval", () => {
+	const read = (retrieval?: number): HimawariState => ({
+		start: SCAN - 10 * DAY,
+		live: SCAN,
+		pending: [[SCAN - 2 * DAY, SCAN - DAY]],
+		failures: {},
+		incomplete: [],
+		retrieval,
+	});
+
+	it("reads every scan again when what's kept of them has changed since", () => {
+		const state = read(2);
+		updateRetrieval(state, 4, 4);
+		expect(state).toMatchObject({ pending: [[SCAN - 10 * DAY, SCAN]], stale: [SCAN - 10 * DAY, SCAN], retrieval: 4 });
+		expect(state.rework).toBeUndefined();
+		// From before it kept a version.
+		const unversioned = read();
+		updateRetrieval(unversioned, 4, 4);
+		expect(unversioned.pending).toEqual([[SCAN - 10 * DAY, SCAN]]);
+	});
+
+	it("only works the sunlight out again when what's kept hasn't changed", () => {
+		const state = read(4);
+		updateRetrieval(state, 5, 4);
+		expect(state).toMatchObject({
+			pending: [[SCAN - 2 * DAY, SCAN - DAY]],
+			rework: [SCAN - 10 * DAY, SCAN],
+			retrieval: 5,
+		});
+		expect(state.stale).toBeUndefined();
+	});
+
+	it("leaves a state read as now alone", () => {
+		const state = read(RETRIEVAL_VERSION);
+		updateRetrieval(state);
+		expect(state).toEqual(read(RETRIEVAL_VERSION));
 	});
 });
 
