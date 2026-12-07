@@ -45,7 +45,9 @@ function mockBucket(scene: (scan: number) => Uint8Array | number = () => CLEAR) 
 	return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 		const url = String(input instanceof Request ? input.url : input);
 		const [, date, time] = url.match(/HS_H09_(\d{8})_(\d{4})_B02_FLDK_R10_S0910\.DAT\.bz2$/)!;
-		const scan = Date.parse(`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}T${time.slice(0, 2)}:${time.slice(2)}:00Z`);
+		const scan = Date.parse(
+			`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}T${time.slice(0, 2)}:${time.slice(2)}:00Z`,
+		);
 		const result = scene(scan);
 		return typeof result === "number" ? new Response("", { status: result }) : new Response(result);
 	});
@@ -83,7 +85,12 @@ function expectedGhi(file: Uint8Array): number {
 	let total = 0;
 	let weight = 0;
 	ISLINGTON.pixels.forEach((pixel, i) => {
-		const { ghiWm2 } = irradiance(scene[i].stored / REFLECTANCE_SCALE, clear[i].stored / REFLECTANCE_SCALE, scene[i].sun, scene[i].scattering);
+		const { ghiWm2 } = irradiance(
+			scene[i].stored / REFLECTANCE_SCALE,
+			clear[i].stored / REFLECTANCE_SCALE,
+			scene[i].sun,
+			scene[i].scattering,
+		);
 		total += ghiWm2 * pixel.weight;
 		weight += pixel.weight;
 	});
@@ -207,7 +214,9 @@ describe("readHimawariScans", () => {
 	it("waits for a new scan that isn't there yet, and passes over an older one", async () => {
 		// Nothing's landed since 23:50, and 00:00 and 22:00 never will.
 		let landedUntil = SCAN - SCAN_MS;
-		const fetch = mockBucket((scan) => (scan > landedUntil || scan === SCAN || scan === SCAN - 2 * 60 * MINUTE ? 404 : CLEAR));
+		const fetch = mockBucket((scan) =>
+			scan > landedUntil || scan === SCAN || scan === SCAN - 2 * 60 * MINUTE ? 404 : CLEAR,
+		);
 		await run(SCAN + 20 * MINUTE, { start: SCAN - 2 * 60 * MINUTE });
 		expect(scansFetched(fetch)[0]).toBe("0000");
 		expect(scansFetched(fetch).at(-1)).toBe("2200");
@@ -288,7 +297,13 @@ describe("readHimawariScans", () => {
 	it("reads every scan again, newest first, when the way it reads them changes", async () => {
 		const fetch = mockBucket();
 		// As the job left it before it read boxes where the cloud's seen.
-		await writeJson(env.DATASET, STATE_KEY, { start: SCAN - 30 * MINUTE, live: SCAN, pending: [], failures: {}, incomplete: [] });
+		await writeJson(env.DATASET, STATE_KEY, {
+			start: SCAN - 30 * MINUTE,
+			live: SCAN,
+			pending: [],
+			failures: {},
+			incomplete: [],
+		});
 		expect(await run(SCAN + 20 * MINUTE, { maxScans: 1000 })).toMatchObject({ read: 4, backlog: null });
 		expect(scansFetched(fetch)).toEqual(["0000", "2350", "2340", "2330"]);
 		expect(await state()).toMatchObject({ live: SCAN, pending: [], retrieval: RETRIEVAL_VERSION });
@@ -358,7 +373,11 @@ describe("readHimawariScans", () => {
 
 		// Once more days back have been read, it's worked out again.
 		const seeded = (await state())!;
-		await writeJson(env.DATASET, STATE_KEY, { ...seeded, start: SCAN - 5 * DAY, pending: [[SCAN - 5 * DAY, SCAN - 2 * DAY - SCAN_MS]] });
+		await writeJson(env.DATASET, STATE_KEY, {
+			...seeded,
+			start: SCAN - 5 * DAY,
+			pending: [[SCAN - 5 * DAY, SCAN - 2 * DAY - SCAN_MS]],
+		});
 		await run(SCAN + 20 * MINUTE, { maxScans: 1000 });
 		const today = await dayOf();
 		expect(today.history[noon]).toBe(6);

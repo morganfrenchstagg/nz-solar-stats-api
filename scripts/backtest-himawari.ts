@@ -152,16 +152,23 @@ type TrialTables = Partial<RetrievalTables> & { months?: Record<string, Partial<
 const trial: TrialTables = tablesFrom ? JSON.parse(readFileSync(tablesFrom, "utf8")) : {};
 const { months: trialMonths, ...trialAll } = trial;
 const allTables: RetrievalTables = { ...TABLES, ...trialAll };
-const monthTables = new Map(Object.entries(trialMonths ?? {}).map(([month, tables]) => [month, { ...allTables, ...tables }]));
+const monthTables = new Map(
+	Object.entries(trialMonths ?? {}).map(([month, tables]) => [month, { ...allTables, ...tables }]),
+);
 // Martin and Ruiz's a_r for glass, for the model with light reflected off it
 // written with --rows.
 const ANGULAR_LOSS = 0.16;
-const skip = new Set(option("skip", withRoofs ? "" : "Kōwhai Park,Puna Komaru,Dannevirke").split(",").filter(Boolean));
+const skip = new Set(
+	option("skip", withRoofs ? "" : "Kōwhai Park,Puna Komaru,Dannevirke")
+		.split(",")
+		.filter(Boolean),
+);
 if (from > to || heights.some((h) => !(h >= 0)) || !existsSync(join(cache, "pixels.json"))) {
 	console.error(
 		"Usage: npm run backtest:himawari -- [--from date] [--to date] [--height km,km...] [--max-tan-zenith n] [--rows prefix] [--tables file] [--jaxa] [--roofs] [--pvoutput dir] [--skip site,site] [--cache dir]",
 	);
-	if (!existsSync(join(cache, "pixels.json"))) console.error(`No scans kept in ${cache}: run npm run himawari-scans first.`);
+	if (!existsSync(join(cache, "pixels.json")))
+		console.error(`No scans kept in ${cache}: run npm run himawari-scans first.`);
 	process.exit(1);
 }
 
@@ -237,14 +244,17 @@ function farmMw(
 	const sun = sunAt(time, farm.lat, farm.long);
 	// Trackers turn back from each other's shade, which their facing has.
 	const options = { angularLoss, beamShare: share ?? (layout === "tracker" ? 1 : beamShare(FARM, sun)) };
-	const output = (mw: number, facing: Facing) => arrayOutputMw(mw, planeOfArrayWm2(sky, sun, facing, options), temperatureC, FARM);
+	const output = (mw: number, facing: Facing) =>
+		arrayOutputMw(mw, planeOfArrayWm2(sky, sun, facing, options), temperatureC, FARM);
 	switch (layout) {
 		case "fixed 25° N":
 			return output(capacity, FARM);
 		case "fixed 10° N":
 			return output(capacity, { tiltDeg: 10, azimuthDeg: 0 });
 		case "10° east-west":
-			return output(capacity / 2, { tiltDeg: 10, azimuthDeg: 90 }) + output(capacity / 2, { tiltDeg: 10, azimuthDeg: 270 });
+			return (
+				output(capacity / 2, { tiltDeg: 10, azimuthDeg: 90 }) + output(capacity / 2, { tiltDeg: 10, azimuthDeg: 270 })
+			);
 		case "tracker":
 			return output(capacity, trackerFacing(sun));
 	}
@@ -260,7 +270,9 @@ async function farmSites(): Promise<Site[]> {
 		.filter((farm) => dispatch.has(farm.node))
 		.map((farm) => {
 			const output = dispatch.get(farm.node)!;
-			const outputMw = labels.map((time, k) => (inRange(k) ? averageMw(output, time - STEP_MS / 2, time + STEP_MS / 2) : null));
+			const outputMw = labels.map((time, k) =>
+				inRange(k) ? averageMw(output, time - STEP_MS / 2, time + STEP_MS / 2) : null,
+			);
 			return {
 				name: farm.name,
 				capacity: farm.capacity,
@@ -271,7 +283,8 @@ async function farmSites(): Promise<Site[]> {
 					model: (sky: Sky, time: number, temperatureC: number, options?: ModelOptions) =>
 						farmMw(layout, farm.capacity, sky, time, farm, temperatureC, options),
 				})),
-				outage: (outputs, modelled) => maxOf(outputs) < OUTAGE_PEAK_SHARE * farm.capacity && maxOf(modelled) > 0.8 * farm.capacity,
+				outage: (outputs, modelled) =>
+					maxOf(outputs) < OUTAGE_PEAK_SHARE * farm.capacity && maxOf(modelled) > 0.8 * farm.capacity,
 			};
 		});
 }
@@ -279,7 +292,10 @@ async function farmSites(): Promise<Site[]> {
 // The PVOutput roofs the scans were kept for, each read on every clock.
 function roofSites(): Site[] {
 	const systems = new Map(
-		(JSON.parse(readFileSync(join(pvoutput, "systems.json"), "utf8")) as CachedSystem[]).map((system) => [system.systemId, system]),
+		(JSON.parse(readFileSync(join(pvoutput, "systems.json"), "utf8")) as CachedSystem[]).map((system) => [
+			system.systemId,
+			system,
+		]),
 	);
 	console.log(`${from} to ${to}: reading PVOutput roofs and ${T} scan times`);
 	const sites: Site[] = [];
@@ -296,7 +312,8 @@ function roofSites(): Site[] {
 		// the whole system's (microinverters, or a battery's).
 		const panelsMw = system.sizeW / 1e6;
 		const inverterW = system.inverterW ?? 0;
-		const inverterMw = inverterW >= 0.4 * system.sizeW && inverterW <= 1.6 * system.sizeW ? inverterW / 1e6 : panelsMw / ROOFTOP.dcToAc;
+		const inverterMw =
+			inverterW >= 0.4 * system.sizeW && inverterW <= 1.6 * system.sizeW ? inverterW / 1e6 : panelsMw / ROOFTOP.dcToAc;
 		const array = { ...ROOFTOP, dcToAc: panelsMw / inverterMw };
 		const azimuths = ROOF_AZIMUTHS[system.orientation] ?? [0];
 		const tiltDeg = system.tiltDegrees ?? 20;
@@ -345,7 +362,10 @@ for (let k = 0; k < T; k++) {
 		continue;
 	}
 	const scan = decodeScan(readFileSync(path));
-	observed[k] = observedAt({ ...projection, observed: scan.observed } as Segment, lineColumn(projection, NZ_MIDDLE.lat, NZ_MIDDLE.long).line);
+	observed[k] = observedAt(
+		{ ...projection, observed: scan.observed } as Segment,
+		lineColumn(projection, NZ_MIDDLE.lat, NZ_MIDDLE.long).line,
+	);
 	for (const site of sites) {
 		const sun = sunGeometry(observed[k], site.lat, site.long);
 		heights.forEach((height, h) => {
@@ -368,7 +388,8 @@ for (let k = 0; k < T; k++) {
 			}
 			const reflectance = count === 0 ? null : normalisedReflectance(total / count, sun);
 			// Kept as the job keeps it, to four places.
-			if (reflectance !== null) site.reflectance[h][k] = Math.min(Math.round(reflectance * REFLECTANCE_SCALE), 32767) / REFLECTANCE_SCALE;
+			if (reflectance !== null)
+				site.reflectance[h][k] = Math.min(Math.round(reflectance * REFLECTANCE_SCALE), 32767) / REFLECTANCE_SCALE;
 		});
 	}
 }
@@ -427,7 +448,11 @@ function asProduction(site: Site, readings: Sky[]): Sky[] {
 			const joined =
 				known.length < 2
 					? times.map(() => known[0]?.[1] ?? 0)
-					: resample(known.map(([time]) => time), known.map(([, value]) => value), times);
+					: resample(
+							known.map(([time]) => time),
+							known.map(([, value]) => value),
+							times,
+						);
 			const { irradianceWm2 } = blendIrradiance(times, smoothed, times, joined, corrected);
 			day.forEach((k, i) => {
 				out[k][key] = dark[i] ? 0 : irradianceWm2[i];
@@ -439,7 +464,13 @@ function asProduction(site: Site, readings: Sky[]): Sky[] {
 
 // Temperatures at each site, kept in the cache folder so reruns over the
 // same sites and days don't spend Open-Meteo's calls again.
-const temperatureParams = { hourly: "temperature_2m", start_date: shiftDate(from, -1), end_date: shiftDate(to, 1), timezone: "GMT", timeformat: "unixtime" };
+const temperatureParams = {
+	hourly: "temperature_2m",
+	start_date: shiftDate(from, -1),
+	end_date: shiftDate(to, 1),
+	timezone: "GMT",
+	timeformat: "unixtime",
+};
 const temperatureKey = createHash("sha256")
 	.update(JSON.stringify([temperatureParams, sites.map((site) => [site.lat.toFixed(4), site.long.toFixed(4)])]))
 	.digest("hex")
@@ -447,7 +478,13 @@ const temperatureKey = createHash("sha256")
 const temperatureFile = join(cache, `temperatures-${temperatureKey}.json`);
 const temperatureSeries: Awaited<ReturnType<typeof getSeries>> = existsSync(temperatureFile)
 	? JSON.parse(readFileSync(temperatureFile, "utf8"))
-	: await getSeries("https://historical-forecast-api.open-meteo.com/v1/forecast", "hourly", sites, temperatureParams, 0);
+	: await getSeries(
+			"https://historical-forecast-api.open-meteo.com/v1/forecast",
+			"hourly",
+			sites,
+			temperatureParams,
+			0,
+		);
 if (!existsSync(temperatureFile)) writeFileSync(temperatureFile, JSON.stringify(temperatureSeries));
 const temperatures = temperatureSeries.map((series) => {
 	const times = series.time.map((seconds) => seconds * 1000);
@@ -491,7 +528,9 @@ if (withJaxa) {
 }
 
 const variants = [
-	...heights.map((height) => (height === CLOUD_HEIGHT_KM ? "the API's retrieval" : height === 0 ? "no parallax" : `cloud ${height} km up`)),
+	...heights.map((height) =>
+		height === CLOUD_HEIGHT_KM ? "the API's retrieval" : height === 0 ? "no parallax" : `cloud ${height} km up`,
+	),
 	...(jaxa ? ["JAXA (Open-Meteo)"] : []),
 ];
 interface Score {
@@ -522,7 +561,9 @@ const bin = (edges: number[], value: number) => edges.findIndex((edge, i) => val
 
 const results: SiteResult[] = [];
 // With --rows, each scored 10 minutes at each site, for slicing elsewhere.
-const rows = ["site,date,time,elevation,azimuth,clearIndex,ghi,output,model,modelAngular,modelNoBeam,modelFullBeam,cloudIndex,cosZenith,scattering"];
+const rows = [
+	"site,date,time,elevation,azimuth,clearIndex,ghi,output,model,modelAngular,modelNoBeam,modelFullBeam,cloudIndex,cosZenith,scattering",
+];
 for (const [f, site] of sites.entries()) {
 	let peak = 0;
 	for (const fit of site.fits) for (const mw of fit.outputMw) if (mw !== null && mw > peak) peak = mw;
@@ -572,7 +613,10 @@ for (const [f, site] of sites.entries()) {
 			tenMinuteMiss: o.reduce((sum, value, i) => sum + Math.abs(value - ratio * m[i]), 0) / total,
 			dailyMiss: [...days.values()].reduce((sum, [a, b]) => sum + Math.abs(a - ratio * b), 0) / total,
 			tenMinuteR: correlation(o, m),
-			dailyR: correlation([...days.values()].map(([a]) => a), [...days.values()].map(([, b]) => b)),
+			dailyR: correlation(
+				[...days.values()].map(([a]) => a),
+				[...days.values()].map(([, b]) => b),
+			),
 			days,
 		};
 	};
@@ -590,10 +634,19 @@ for (const [f, site] of sites.entries()) {
 	const leftOut = new Set<string>();
 	let withOutput = 0;
 	for (let date = from; date <= to; date = shiftDate(date, 1)) {
-		const day = labels.flatMap((time, k) => (dates[k] === date && sunAt(time, site.lat, site.long).elevationDeg > 0 ? [k] : []));
+		const day = labels.flatMap((time, k) =>
+			dates[k] === date && sunAt(time, site.lat, site.long).elevationDeg > 0 ? [k] : [],
+		);
 		const outputs = day.map((k) => outputMw[k]).filter((mw): mw is number => mw !== null);
 		if (outputs.length > 0) withOutput++;
-		if (outputs.length < 0.5 * day.length || site.outage(outputs, day.map((k) => best.mw[k]))) leftOut.add(date);
+		if (
+			outputs.length < 0.5 * day.length ||
+			site.outage(
+				outputs,
+				day.map((k) => best.mw[k]),
+			)
+		)
+			leftOut.add(date);
 	}
 	// Days by how clear the first height had them.
 	const clearness = new Map<string, number>();
@@ -655,21 +708,36 @@ for (const [f, site] of sites.entries()) {
 			);
 		});
 	}
-	results.push({ site, fit: best.fit.name, days: scores[0]?.days.size ?? 0, leftOut: withOutput - (scores[0]?.days.size ?? 0), clearness, scores, cells });
+	results.push({
+		site,
+		fit: best.fit.name,
+		days: scores[0]?.days.size ?? 0,
+		leftOut: withOutput - (scores[0]?.days.size ?? 0),
+		clearness,
+		scores,
+		cells,
+	});
 	process.stdout.write(".");
 }
 
 const pct = (share: number) => `${(share * 100).toFixed(1)}%`;
 const kind = withRoofs ? "roof" : "farm";
 const excluded = (r: SiteResult) =>
-	skip.has(withRoofs ? r.site.name.split(" ")[0] : r.site.name) || (withRoofs && (r.scores[0]?.tenMinuteR ?? 0) < MIN_ROOF_R);
-console.log(`\n\n${withRoofs ? "Roofs" : "Farms"}, ${from} to ${to}${jaxa ? ", days JAXA has whole" : ""}. Misses are against each ${kind}'s own ratio of output to model.`);
+	skip.has(withRoofs ? r.site.name.split(" ")[0] : r.site.name) ||
+	(withRoofs && (r.scores[0]?.tenMinuteR ?? 0) < MIN_ROOF_R);
+console.log(
+	`\n\n${withRoofs ? "Roofs" : "Farms"}, ${from} to ${to}${jaxa ? ", days JAXA has whole" : ""}. Misses are against each ${kind}'s own ratio of output to model.`,
+);
 console.log(
 	`${kind.padEnd(22)} ${(withRoofs ? "kW" : "MW").padStart(5)}  ${(withRoofs ? "facing, clock" : "layout").padEnd(14)} days left out ${variants.map((v) => `| ${v.slice(0, 26).padEnd(26)}`).join(" ")}`,
 );
 console.log(`${" ".repeat(60)}${variants.map(() => "|  ratio 10-min  daily    r  ").join(" ")}`);
 for (const r of results) {
-	const cells = r.scores.map((s) => (s ? `| ${s.ratio.toFixed(2).padStart(6)} ${pct(s.tenMinuteMiss).padStart(6)} ${pct(s.dailyMiss).padStart(6)} ${s.tenMinuteR.toFixed(2)}` : `| ${"–".padStart(26)}`));
+	const cells = r.scores.map((s) =>
+		s
+			? `| ${s.ratio.toFixed(2).padStart(6)} ${pct(s.tenMinuteMiss).padStart(6)} ${pct(s.dailyMiss).padStart(6)} ${s.tenMinuteR.toFixed(2)}`
+			: `| ${"–".padStart(26)}`,
+	);
 	const size = withRoofs ? (r.site.capacity * 1000).toFixed(1) : r.site.capacity.toFixed(0);
 	console.log(
 		`${`${r.site.name.slice(0, excluded(r) ? 21 : 22)}${excluded(r) ? "*" : ""}`.padEnd(22)} ${size.padStart(5)}  ${r.fit.padEnd(14)} ${String(r.days).padStart(4)} ${String(r.leftOut).padStart(8)}  ${cells.join("  ")}`,
@@ -677,9 +745,13 @@ for (const r of results) {
 }
 
 const counted = results.filter((r) => !excluded(r));
-const why = withRoofs ? `r under ${MIN_ROOF_R}${skip.size > 0 ? `, or skipped: ${[...skip].join(", ")}` : ""}` : [...skip].join(", ");
+const why = withRoofs
+	? `r under ${MIN_ROOF_R}${skip.size > 0 ? `, or skipped: ${[...skip].join(", ")}` : ""}`
+	: [...skip].join(", ");
 console.log(`\n${counted.length} ${kind}s${counted.length < results.length ? ` (not those marked *: ${why})` : ""}:`);
-console.log(`${"".padEnd(28)}  10-min miss      daily miss       10-min r  daily r  ratio   by sky vs own ratio (${SKIES.map((s) => s.name).join(" / ")})`);
+console.log(
+	`${"".padEnd(28)}  10-min miss      daily miss       10-min r  daily r  ratio   by sky vs own ratio (${SKIES.map((s) => s.name).join(" / ")})`,
+);
 variants.forEach((variant, v) => {
 	const scored = counted.flatMap((r) => (r.scores[v] ? [{ r, s: r.scores[v]! }] : []));
 	if (scored.length === 0) return;
@@ -699,7 +771,15 @@ variants.forEach((variant, v) => {
 	});
 	const of = (pick: (s: Score) => number) => scored.map(({ s }) => pick(s));
 	console.log(
-		`  ${variant.padEnd(26)}  ${pct(mean(of((s) => s.tenMinuteMiss))).padStart(6)} (med ${pct(median(of((s) => s.tenMinuteMiss))).padStart(5)})  ${pct(mean(of((s) => s.dailyMiss))).padStart(5)} (med ${pct(median(of((s) => s.dailyMiss))).padStart(5)})  ${median(of((s) => s.tenMinuteR)).toFixed(3).padStart(8)}  ${median(of((s) => s.dailyR)).toFixed(3).padStart(7)}  ${median(of((s) => s.ratio)).toFixed(2).padStart(5)}   ${bySky.join(" / ")}`,
+		`  ${variant.padEnd(26)}  ${pct(mean(of((s) => s.tenMinuteMiss))).padStart(6)} (med ${pct(median(of((s) => s.tenMinuteMiss))).padStart(5)})  ${pct(mean(of((s) => s.dailyMiss))).padStart(5)} (med ${pct(median(of((s) => s.dailyMiss))).padStart(5)})  ${median(
+			of((s) => s.tenMinuteR),
+		)
+			.toFixed(3)
+			.padStart(8)}  ${median(of((s) => s.dailyR))
+			.toFixed(3)
+			.padStart(7)}  ${median(of((s) => s.ratio))
+			.toFixed(2)
+			.padStart(5)}   ${bySky.join(" / ")}`,
 	);
 });
 console.log(
@@ -719,13 +799,16 @@ for (const r of counted) {
 		totals.set(key, total);
 	}
 }
-console.log(`\nOutput over the model (each ${kind}'s scaled by its own ratio), ${variants[0]}: by its clear-sky index and the sun's height, with scans counted.`);
+console.log(
+	`\nOutput over the model (each ${kind}'s scaled by its own ratio), ${variants[0]}: by its clear-sky index and the sun's height, with scans counted.`,
+);
 for (const season of ["all days", ...SEASONS]) {
 	if (![...totals.keys()].some((key) => season === "all days" || key.startsWith(`${season}|`))) continue;
 	const elevations = ELEVATION_BINS.slice(0, -1).map((edge, e) => `${edge}–${ELEVATION_BINS[e + 1]}°`);
 	console.log(`  ${season.padEnd(9)}${elevations.map((e) => e.padStart(16)).join("")}`);
 	for (let c = 0; c < CLEAR_SKY_BINS.length - 1; c++) {
-		const label = CLEAR_SKY_BINS[c + 1] === Infinity ? `${CLEAR_SKY_BINS[c]}+` : `${CLEAR_SKY_BINS[c]}–${CLEAR_SKY_BINS[c + 1]}`;
+		const label =
+			CLEAR_SKY_BINS[c + 1] === Infinity ? `${CLEAR_SKY_BINS[c]}+` : `${CLEAR_SKY_BINS[c]}–${CLEAR_SKY_BINS[c + 1]}`;
 		const row = elevations.map((_, e) => {
 			let [o, m, n] = [0, 0, 0];
 			for (const s of season === "all days" ? SEASONS : [season]) {
@@ -741,10 +824,19 @@ for (const season of ["all days", ...SEASONS]) {
 if (rowsTo) {
 	writeFileSync(`${rowsTo}-rows.csv`, `${rows.join("\n")}\n`);
 	const siteRows = results.map((r) =>
-		[JSON.stringify(r.site.name), JSON.stringify(r.fit), excluded(r) ? 1 : 0, r.site.lat, r.site.long, r.site.capacity].join(","),
+		[
+			JSON.stringify(r.site.name),
+			JSON.stringify(r.fit),
+			excluded(r) ? 1 : 0,
+			r.site.lat,
+			r.site.long,
+			r.site.capacity,
+		].join(","),
 	);
 	writeFileSync(`${rowsTo}-sites.csv`, `${["site,fit,excluded,lat,long,capacity", ...siteRows].join("\n")}\n`);
-	console.log(`\nWrote ${rows.length - 1} rows to ${rowsTo}-rows.csv and ${results.length} sites to ${rowsTo}-sites.csv`);
+	console.log(
+		`\nWrote ${rows.length - 1} rows to ${rowsTo}-rows.csv and ${results.length} sites to ${rowsTo}-sites.csv`,
+	);
 }
 
 // JSON from each URL, a few at a time.
@@ -762,4 +854,3 @@ async function fetchAll<T>(urls: string[]): Promise<T[]> {
 	await Promise.all(Array.from({ length: 6 }, worker));
 	return results;
 }
-

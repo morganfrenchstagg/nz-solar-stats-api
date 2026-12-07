@@ -68,8 +68,7 @@ export class SolarCapacityList extends OpenAPIRoute {
 }
 
 function sumCapacity(rows: Capacity[]): Capacity {
-	const sum = (field: keyof Capacity) =>
-		Math.round(rows.reduce((total, row) => total + row[field], 0) * 1000) / 1000;
+	const sum = (field: keyof Capacity) => Math.round(rows.reduce((total, row) => total + row[field], 0) * 1000) / 1000;
 	return {
 		icpCount: sum("icpCount"),
 		installedMw: sum("installedMw"),

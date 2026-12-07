@@ -36,7 +36,15 @@ export function referenceDay() {
 	const months: GxpCapacityMonth[] = Array.from({ length: 13 }, (_, i) => {
 		const { to: monthEnd } = monthBounds(addMonths("2024-12-01", i).slice(0, 7));
 		return [
-			{ gxp: "ISL", name: "Islington", lat: -43.5, long: 172.5, monthEnd, distributedMw: 50 + 0.8 * i + (i >= 6 ? 5 : 0), stepMw: i === 6 ? 5 : 0 },
+			{
+				gxp: "ISL",
+				name: "Islington",
+				lat: -43.5,
+				long: 172.5,
+				monthEnd,
+				distributedMw: 50 + 0.8 * i + (i >= 6 ? 5 : 0),
+				stepMw: i === 6 ? 5 : 0,
+			},
 			{ gxp: "BLN", name: "Blenheim", lat: -41.5, long: 173.96, monthEnd, distributedMw: 3 + 0.05 * i, stepMw: 0 },
 		];
 	})
@@ -46,7 +54,8 @@ export function referenceDay() {
 	const locations = capacity.gxps.map(weatherLocation);
 
 	const hours = Array.from({ length: 24 }, (_, hour) => REFERENCE_MIDNIGHT + hour * HOUR_MS);
-	const daylight = (time: number) => Math.max(0, Math.sin((Math.PI * ((time - REFERENCE_MIDNIGHT) / HOUR_MS - 5.5)) / 15));
+	const daylight = (time: number) =>
+		Math.max(0, Math.sin((Math.PI * ((time - REFERENCE_MIDNIGHT) / HOUR_MS - 5.5)) / 15));
 	const forecast: Forecast = {
 		format: CACHE_FORMAT,
 		date: REFERENCE_DATE,
@@ -88,7 +97,13 @@ export function referenceDay() {
 		pixels: {},
 	};
 
-	const estimate = productionEstimate(REFERENCE_DATE, capacity, blendWeather(forecast, satellite, locations), null, new Date(0));
+	const estimate = productionEstimate(
+		REFERENCE_DATE,
+		capacity,
+		blendWeather(forecast, satellite, locations),
+		null,
+		new Date(0),
+	);
 	return { locations, estimate, energy: dailyEnergy(estimate) };
 }
 

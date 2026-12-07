@@ -1,6 +1,5 @@
 // Installed distributed generation trends report from the Electricity Authority's EMI.
-const EMI_REPORT_URL =
-	"https://www.emi.ea.govt.nz/Retail/Download/DataReport/CSV/GUEHMT";
+const EMI_REPORT_URL = "https://www.emi.ea.govt.nz/Retail/Download/DataReport/CSV/GUEHMT";
 
 export interface EmiSolarRow {
 	nsp: string; // root NSP, e.g. ISL0661ORONGN
@@ -54,8 +53,7 @@ export function parseEmiCsv(csv: string): EmiSolarRow[] {
 				monthEnd: `${year}-${month}-${day}`,
 				icpCount: Number(cells[icpCount]),
 				capacityMw: Number(cells[capacityMw]),
-				newInstallAvgKw:
-					cells[newInstallAvgKw] === "" ? null : Number(cells[newInstallAvgKw]),
+				newInstallAvgKw: cells[newInstallAvgKw] === "" ? null : Number(cells[newInstallAvgKw]),
 				newInstallCount: Number(cells[newInstallCount]),
 			};
 		});

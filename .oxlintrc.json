@@ -1,0 +1,17 @@
+{
+	"$schema": "./node_modules/oxlint/configuration_schema.json",
+	"plugins": ["typescript", "unicorn", "oxc", "import", "vitest"],
+	"categories": {
+		"correctness": "error"
+	},
+	"rules": {
+		// `const { dropped, ...kept } = row` is how fields get left out.
+		"no-unused-vars": ["error", { "ignoreRestSiblings": true }],
+		// new Array(n) here is always a length, never a single element.
+		"unicorn/no-new-array": "off"
+	},
+	"env": {
+		"builtin": true
+	},
+	"ignorePatterns": ["worker-configuration.d.ts"]
+}

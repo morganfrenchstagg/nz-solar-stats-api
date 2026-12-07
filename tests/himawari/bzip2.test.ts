@@ -10,7 +10,15 @@ function rowsText(): Uint8Array {
 
 function runsBytes(): Uint8Array {
 	const parts: number[][] = [];
-	for (const [char, length] of [["a", 3], ["b", 4], ["c", 5], ["d", 258], ["e", 259], ["f", 260], ["g", 1]] as const) {
+	for (const [char, length] of [
+		["a", 3],
+		["b", 4],
+		["c", 5],
+		["d", 258],
+		["e", 259],
+		["f", 260],
+		["g", 1],
+	] as const) {
 		parts.push(new Array(length).fill(char.charCodeAt(0)));
 	}
 	for (let i = 0; i < 3; i++) parts.push(Array.from({ length: 256 }, (_, byte) => byte));

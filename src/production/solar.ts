@@ -40,18 +40,14 @@ export function sunAt(time: number, lat: number, long: number): Sun {
 	const eclipticLongitude =
 		(meanLongitude + 1.915 * Math.sin(meanAnomaly) + 0.02 * Math.sin(2 * meanAnomaly)) * RADIANS;
 	const obliquity = (23.439 - 0.00000036 * days) * RADIANS;
-	const rightAscension = Math.atan2(
-		Math.cos(obliquity) * Math.sin(eclipticLongitude),
-		Math.cos(eclipticLongitude),
-	);
+	const rightAscension = Math.atan2(Math.cos(obliquity) * Math.sin(eclipticLongitude), Math.cos(eclipticLongitude));
 	const declination = Math.asin(Math.sin(obliquity) * Math.sin(eclipticLongitude));
 	const siderealHours = 18.697374558 + 24.06570982441908 * days;
 	const hourAngle = (siderealHours * 15 + long) * RADIANS - rightAscension;
 
 	const latitude = lat * RADIANS;
 	const elevation = Math.asin(
-		Math.sin(latitude) * Math.sin(declination) +
-			Math.cos(latitude) * Math.cos(declination) * Math.cos(hourAngle),
+		Math.sin(latitude) * Math.sin(declination) + Math.cos(latitude) * Math.cos(declination) * Math.cos(hourAngle),
 	);
 	const azimuth = Math.atan2(
 		-Math.sin(hourAngle),
@@ -102,7 +98,11 @@ export function planeOfArrayWm2(
 	const ground = Math.max(sky.ghiWm2, 0) * GROUND_ALBEDO * ((1 - Math.cos(tilt)) / 2);
 	if (angularLoss === undefined) return (beam + circumsolar) * beamShare + isotropic + ground;
 	const [skyShare, groundShare] = diffuseAngularShares(tilt, angularLoss);
-	return (beam + circumsolar) * beamShare * angularShare(cosIncidence, angularLoss) + isotropic * skyShare + ground * groundShare;
+	return (
+		(beam + circumsolar) * beamShare * angularShare(cosIncidence, angularLoss) +
+		isotropic * skyShare +
+		ground * groundShare
+	);
 }
 
 // The share of light at this angle to the glass that gets through, against

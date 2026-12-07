@@ -352,8 +352,7 @@ class Run {
 					continue;
 				}
 				const days = this.backgroundDays(day.times[row] - LABEL_DELAY_MS).current;
-				const due =
-					(day.history[row] < MIN_BACKGROUND_DAYS && days >= MIN_BACKGROUND_DAYS) || days >= BACKGROUND_DAYS;
+				const due = (day.history[row] < MIN_BACKGROUND_DAYS && days >= MIN_BACKGROUND_DAYS) || days >= BACKGROUND_DAYS;
 				if (due && this.recomputed < this.maxRecomputed) {
 					await this.workOut(date, row);
 					this.recomputed++;
@@ -456,7 +455,8 @@ class Run {
 				total += value;
 				count++;
 			}
-			const reflectance = count === 0 ? null : normalisedReflectance(total / count, sunGeometry(observed, point.lat, point.long));
+			const reflectance =
+				count === 0 ? null : normalisedReflectance(total / count, sunGeometry(observed, point.lat, point.long));
 			if (reflectance !== null) row[point.index] = Math.min(Math.round(reflectance * REFLECTANCE_SCALE), 32767);
 		});
 		(await this.slot(utcTime(scan))).set(utcDate(scan), row);

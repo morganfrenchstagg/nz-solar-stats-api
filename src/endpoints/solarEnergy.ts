@@ -30,7 +30,10 @@ const responses = {
 	...NotFoundException.schema(),
 };
 
-const year = z.string().regex(/^\d{4}$/).describe("A year, YYYY");
+const year = z
+	.string()
+	.regex(/^\d{4}$/)
+	.describe("A year, YYYY");
 
 export class SolarEnergyDaily extends OpenAPIRoute {
 	public schema = {
@@ -38,7 +41,12 @@ export class SolarEnergyDaily extends OpenAPIRoute {
 		summary: "Estimated distributed solar energy at every GXP on each day of a month",
 		description,
 		request: {
-			params: z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).describe("An NZ month, YYYY-MM") }),
+			params: z.object({
+				month: z
+					.string()
+					.regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+					.describe("An NZ month, YYYY-MM"),
+			}),
 		},
 		responses,
 	};
@@ -146,7 +154,11 @@ export class SolarEnergyCoverage extends OpenAPIRoute {
 			success: true,
 			result: {
 				backfillFrom,
-				...(estimated.results[0] as { estimatedFrom: string | null; estimatedTo: string | null; estimatedDays: number }),
+				...(estimated.results[0] as {
+					estimatedFrom: string | null;
+					estimatedTo: string | null;
+					estimatedDays: number;
+				}),
 				awaitingWeatherDays: Math.max(dueDays - (withWeather.results[0].days as number), 0),
 				recalculatingDays: recalculating.results[0].days as number,
 			},

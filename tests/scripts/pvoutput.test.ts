@@ -20,21 +20,49 @@ describe("parseSearch", () => {
 		].join("\n");
 
 		expect(parseSearch(body)).toEqual([
-			{ systemId: "78641", name: "Albany Creek Enphase", sizeW: 9990, orientation: "N", outputs: 181, lastOutput: "Today", distanceKm: null, lat: -27.345529, long: 152.968403 },
-			{ systemId: "79034", name: "Albion Enphase", sizeW: 6660, orientation: "EW", outputs: 164, lastOutput: "Today", distanceKm: 12, lat: -27.428026, long: 153.045205 },
+			{
+				systemId: "78641",
+				name: "Albany Creek Enphase",
+				sizeW: 9990,
+				orientation: "N",
+				outputs: 181,
+				lastOutput: "Today",
+				distanceKm: null,
+				lat: -27.345529,
+				long: 152.968403,
+			},
+			{
+				systemId: "79034",
+				name: "Albion Enphase",
+				sizeW: 6660,
+				orientation: "EW",
+				outputs: 164,
+				lastOutput: "Today",
+				distanceKm: 12,
+				lat: -27.428026,
+				long: 153.045205,
+			},
 		]);
 	});
 
 	it("copes with commas in names", () => {
 		const [system] = parseSearch("Smith, Riccarton,5200,8041,NW,90,2 days ago,123456,REC,Fronius,4,-43.53,172.59");
-		expect(system).toMatchObject({ name: "Smith, Riccarton", sizeW: 5200, orientation: "NW", systemId: "123456", distanceKm: 4 });
+		expect(system).toMatchObject({
+			name: "Smith, Riccarton",
+			sizeW: 5200,
+			orientation: "NW",
+			systemId: "123456",
+			distanceKm: 4,
+		});
 	});
 });
 
 describe("parseSystem", () => {
 	it("reads the system's size, inverter and orientation", () => {
 		expect(
-			parseSystem("PVOutput Demo,3200,2162,10,320,Enertech,1,5000,Fronius,N,20.0,No,20120228,-33.868135,151.133423,5;;0"),
+			parseSystem(
+				"PVOutput Demo,3200,2162,10,320,Enertech,1,5000,Fronius,N,20.0,No,20120228,-33.868135,151.133423,5;;0",
+			),
 		).toEqual({
 			name: "PVOutput Demo",
 			sizeW: 3200,
@@ -58,7 +86,9 @@ describe("parseSystem", () => {
 describe("parseOutputs", () => {
 	it("reads each day's generation", () => {
 		expect(
-			parseOutputs("20210218,479,0.213,0,0,1500,11:10,Showers,NaN,NaN,NaN,NaN,NaN,NaN;20210217,NaN,NaN,0,0,0,,,NaN,NaN;"),
+			parseOutputs(
+				"20210218,479,0.213,0,0,1500,11:10,Showers,NaN,NaN,NaN,NaN,NaN,NaN;20210217,NaN,NaN,0,0,0,,,NaN,NaN;",
+			),
 		).toEqual([
 			{ date: "2021-02-18", generatedWh: 479 },
 			{ date: "2021-02-17", generatedWh: null },
@@ -80,7 +110,13 @@ describe("parseStatus", () => {
 });
 
 describe("statusIntervals", () => {
-	const status = (date: string, time: string, averageW: number | null, powerW: number | null = null) => ({ date, time, energyWh: null, powerW, averageW });
+	const status = (date: string, time: string, averageW: number | null, powerW: number | null = null) => ({
+		date,
+		time,
+		energyWh: null,
+		powerW,
+		averageW,
+	});
 
 	it("reads NZ clocks with daylight saving, and fixed ones without", () => {
 		// 10:00 NZDT is 21:00 UTC the day before; 10:00 NZST is 22:00.
@@ -94,7 +130,12 @@ describe("statusIntervals", () => {
 
 	it("starts each interval at the status before, or the interval earlier after a gap", () => {
 		const intervals = statusIntervals(
-			[status("2026-07-15", "10:00", 100), status("2026-07-15", "10:05", null, 200), status("2026-07-15", "10:30", 300), status("2026-07-15", "10:40", null)],
+			[
+				status("2026-07-15", "10:00", 100),
+				status("2026-07-15", "10:05", null, 200),
+				status("2026-07-15", "10:30", 300),
+				status("2026-07-15", "10:40", null),
+			],
 			"NZST",
 		);
 		const at = (time: string) => Date.parse(`2026-07-14T${time}:00Z`);

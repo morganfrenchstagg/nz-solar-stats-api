@@ -32,10 +32,7 @@ app.use("*", async (c, next) => {
 
 app.onError((err, c) => {
 	if (err instanceof ApiException) {
-		return c.json(
-			{ success: false, errors: err.buildResponse() },
-			err.status as ContentfulStatusCode,
-		);
+		return c.json({ success: false, errors: err.buildResponse() }, err.status as ContentfulStatusCode);
 	}
 
 	console.error("Global error handler caught:", err);

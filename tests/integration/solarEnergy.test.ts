@@ -56,14 +56,19 @@ describe("GET /solar-energy/...", () => {
 
 	it("serves every year", async () => {
 		const { body } = await getEnergy("/annual");
-		expect(body.result.data).toEqual([{ from: "2026-01-01", to: "2026-12-31", days: 2, totalMwh: 420, mwh: [220, 200] }]);
+		expect(body.result.data).toEqual([
+			{ from: "2026-01-01", to: "2026-12-31", days: 2, totalMwh: 420, mwh: [220, 200] },
+		]);
 	});
 
-	it.each(["/weekly/2025", "/monthly/2025", "/daily/2015-01"])("returns 404 for %s, which has nothing estimated", async (path) => {
-		const { status, body } = await getEnergy(path);
-		expect(status).toBe(404);
-		expect(body.errors![0].message).toMatch(/^No (weekly|monthly|daily) energy for (2025|2015-01)$/);
-	});
+	it.each(["/weekly/2025", "/monthly/2025", "/daily/2015-01"])(
+		"returns 404 for %s, which has nothing estimated",
+		async (path) => {
+			const { status, body } = await getEnergy(path);
+			expect(status).toBe(404);
+			expect(body.errors![0].message).toMatch(/^No (weekly|monthly|daily) energy for (2025|2015-01)$/);
+		},
+	);
 
 	it.each(["/daily/2026-13", "/daily/2026", "/monthly/26", "/weekly/2026-10"])("rejects %s", async (path) => {
 		expect((await getEnergy(path)).status).toBe(400);

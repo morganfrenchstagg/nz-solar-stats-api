@@ -24,7 +24,7 @@ describe("nextRun", () => {
 	it.each(["0 18 * * 1", "0 18 1 * *", "0-5 * * * *", "*/0 * * * *", "60 * * * *", "0 18"])(
 		"won't schedule %s",
 		(cron) => {
-			expect(() => nextRun(cron, at("2026-10-26T01:00:00Z"))).toThrow();
+			expect(() => nextRun(cron, at("2026-10-26T01:00:00Z"))).toThrow("Can't schedule");
 		},
 	);
 });

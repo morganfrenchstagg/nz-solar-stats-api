@@ -93,7 +93,14 @@ describe("estimateProduction", () => {
 		fetchedAt: "2026-10-25T23:00:00.000Z",
 		times: [Date.parse("2026-10-26T00:15:00Z"), Date.parse("2026-10-26T00:30:00Z"), Date.parse("2026-10-26T00:45:00Z")],
 		locations: {
-			ISL: { lat: -43.5, long: 172.5, ghiWm2: [0, 300, 0], dniWm2: [0, 0, 0], dhiWm2: [0, 300, 0], temperatureC: [15, 15, 15] },
+			ISL: {
+				lat: -43.5,
+				long: 172.5,
+				ghiWm2: [0, 300, 0],
+				dniWm2: [0, 0, 0],
+				dhiWm2: [0, 300, 0],
+				temperatureC: [15, 15, 15],
+			},
 		},
 	};
 	const gxps = [{ gxp: "ISL", name: "Islington", distributedMw: 10, farmMw: 0 }];
@@ -102,9 +109,19 @@ describe("estimateProduction", () => {
 	it("interpolates the weather to now and estimates every interval", () => {
 		const [isl] = estimateProduction(gxps, weather, new Date(Date.parse("2026-10-26T00:22:30Z")));
 
-		expect(isl).toMatchObject({ gxp: "ISL", name: "Islington", distributedMw: 10, farmMw: 0, temperatureC: 15, profileMw: [0, noonMw, 0] });
+		expect(isl).toMatchObject({
+			gxp: "ISL",
+			name: "Islington",
+			distributedMw: 10,
+			farmMw: 0,
+			temperatureC: 15,
+			profileMw: [0, noonMw, 0],
+		});
 		// Halfway to noon: 150 W/m² of overcast, onto the average roof.
-		expect(isl.irradianceWm2).toBeCloseTo(planeOfArrayWm2({ ghiWm2: 150, dniWm2: 0, dhiWm2: 150 }, sun, ROOF_FACINGS[0]), 1);
+		expect(isl.irradianceWm2).toBeCloseTo(
+			planeOfArrayWm2({ ghiWm2: 150, dniWm2: 0, dhiWm2: 150 }, sun, ROOF_FACINGS[0]),
+			1,
+		);
 		expect(isl.productionMw).toBeGreaterThan(0);
 		expect(isl.productionMw).toBeLessThan(noonMw / 2);
 	});
@@ -124,12 +141,22 @@ describe("estimateProduction", () => {
 		const withFarms = [{ gxp: "ISL", name: "Islington", distributedMw: 10, farmMw: 6 }];
 		const [first, noon, last] = weather.times;
 		const reading = (time: number, mw: number) => ({ time, mw });
-		const farm = (readings: { time: number; mw: number }[]) => ({ gxp: "ISL", capacityMw: 5, exportLimitMw: 4.5, readings });
+		const farm = (readings: { time: number; mw: number }[]) => ({
+			gxp: "ISL",
+			capacityMw: 5,
+			exportLimitMw: 4.5,
+			readings,
+		});
 		const modelled = (capacity: { rooftopMw: number; farmMw: number }) => estimateOutputMw(capacity, overcast, sun, 15);
 		const rest = modelled({ rooftopMw: 4, farmMw: 1 });
 
 		it("uses the readings within five minutes of each step in place of the farm", () => {
-			const readings = [reading(noon - 6 * MINUTE, 9), reading(noon - 4 * MINUTE, 2), reading(noon + 2 * MINUTE, 3), reading(noon + 5 * MINUTE, 9)];
+			const readings = [
+				reading(noon - 6 * MINUTE, 9),
+				reading(noon - 4 * MINUTE, 2),
+				reading(noon + 2 * MINUTE, 3),
+				reading(noon + 5 * MINUTE, 9),
+			];
 			const [isl] = estimateProduction(withFarms, weather, null, [farm(readings)]);
 			expect(isl.profileMw[1]).toBeCloseTo(rest + 2.5, 3);
 			// The farm's capacity is still counted as it was.
@@ -141,8 +168,18 @@ describe("estimateProduction", () => {
 			const farmMw = Math.min(arrayOutputMw(5, planeOfArrayWm2(overcast, sun, FARM), 15, FARM), 4.5);
 			expect(isl.profileMw[1]).toBeCloseTo(rest + farmMw, 3);
 			expect(isl.profileMw[1]).toBeCloseTo(modelled({ rooftopMw: 4, farmMw: 6 }), 3);
-			const [sunny] = estimateProduction(withFarms, { ...weather, locations: { ISL: { ...weather.locations.ISL, ghiWm2: [0, 1400, 0], dhiWm2: [0, 1400, 0] } } }, null, [farm([])]);
-			const sunnyRest = estimateOutputMw({ rooftopMw: 4, farmMw: 1 }, { ghiWm2: 1400, dniWm2: 0, dhiWm2: 1400 }, sun, 15);
+			const [sunny] = estimateProduction(
+				withFarms,
+				{ ...weather, locations: { ISL: { ...weather.locations.ISL, ghiWm2: [0, 1400, 0], dhiWm2: [0, 1400, 0] } } },
+				null,
+				[farm([])],
+			);
+			const sunnyRest = estimateOutputMw(
+				{ rooftopMw: 4, farmMw: 1 },
+				{ ghiWm2: 1400, dniWm2: 0, dhiWm2: 1400 },
+				sun,
+				15,
+			);
 			expect(sunny.profileMw[1]).toBeCloseTo(sunnyRest + 4.5, 3);
 		});
 
@@ -160,7 +197,9 @@ describe("estimateProduction", () => {
 		});
 
 		it("leaves other GXPs alone", () => {
-			expect(estimateProduction(gxps, weather, null, [{ ...farm([reading(noon, 3)]), gxp: "BLN" }])[0].profileMw).toEqual([0, noonMw, 0]);
+			expect(
+				estimateProduction(gxps, weather, null, [{ ...farm([reading(noon, 3)]), gxp: "BLN" }])[0].profileMw,
+			).toEqual([0, noonMw, 0]);
 		});
 	});
 });

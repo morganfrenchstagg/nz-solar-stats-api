@@ -4,11 +4,11 @@
 	"name": "nz-solar-stats-api",
 	"upload_source_maps": true,
 	"observability": {
-		"enabled": true
+		"enabled": true,
 	},
 	"assets": {
 		// Static pages, e.g. /forecast. Other paths fall through to the Worker.
-		"directory": "./public"
+		"directory": "./public",
 	},
 	"cache": {
 		// Cloudflare serves a cached response without running the Worker for as
@@ -16,12 +16,12 @@
 		// next due (src/endpoints/cacheControl.ts). Errors are no-store, so
 		// they're never kept. The Worker version is in the cache key, so a
 		// deploy starts with nothing cached.
-		"enabled": true
+		"enabled": true,
 	},
 	// The Himawari job decompresses about a second's worth of scan each, up to
 	// 60 a run while it works through the backlog (src/himawari/ingest.ts).
 	"limits": {
-		"cpu_ms": 120000
+		"cpu_ms": 120000,
 	},
 	"triggers": {
 		// Daily at 6–7am NZ time, refreshing GXP solar capacity from EMI;
@@ -32,27 +32,33 @@
 		// fortnight of past weather to backfill from. src/schedule.ts has the
 		// same strings, to tell them apart by and to cache responses until the
 		// next one storing their data.
-		"crons": ["0 18 * * *", "5,15,25,35,45,55 * * * *", "6,16,26,36,46,56 * * * *", "1,11,21,31,41,51 * * * *", "35 10,14 * * *"]
+		"crons": [
+			"0 18 * * *",
+			"5,15,25,35,45,55 * * * *",
+			"6,16,26,36,46,56 * * * *",
+			"1,11,21,31,41,51 * * * *",
+			"35 10,14 * * *",
+		],
 	},
 	"vars": {
 		// Rānui solar farm's Node-RED dashboard, host:port, whose readings
 		// the production job stores (src/production/dashboard.ts). Empty to
 		// model the farm instead.
-		"RANUI_DASHBOARD": "114.23.118.154:1880"
+		"RANUI_DASHBOARD": "114.23.118.154:1880",
 	},
 	"d1_databases": [
 		{
 			"binding": "DB",
 			"database_name": "openapi-template-db",
-			"database_id": "3a12e8fb-6c1d-4b07-81de-5fb40db42cf3"
-		}
+			"database_id": "3a12e8fb-6c1d-4b07-81de-5fb40db42cf3",
+		},
 	],
 	"r2_buckets": [
 		{
 			// Each NZ date's solar production estimate, one JSON file per day;
 			// past weather and the aggregates built from it (src/aggregates)
 			"binding": "DATASET",
-			"bucket_name": "nz-solar-stats-dataset"
-		}
-	]
+			"bucket_name": "nz-solar-stats-dataset",
+		},
+	],
 }

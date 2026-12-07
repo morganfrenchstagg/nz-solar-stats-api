@@ -24,10 +24,7 @@ export interface CapacityEstimate {
 
 // Recent growth in MW a month: a weighted average of month-on-month changes,
 // leaving out farm-sized steps, which are one-offs rather than a trend.
-export function growthMwPerMonth(
-	months: CapacityMonth[],
-	halfLifeMonths = GROWTH_HALF_LIFE_MONTHS,
-): number {
+export function growthMwPerMonth(months: CapacityMonth[], halfLifeMonths = GROWTH_HALF_LIFE_MONTHS): number {
 	const recent = months.slice(-(GROWTH_LOOKBACK_MONTHS + 1));
 	let total = 0;
 	let weights = 0;

@@ -13,7 +13,9 @@ const dispatchedStep = z.object({
 	monthEnd: z.string().describe("When this capacity appeared at the NSP in EMI, or left it"),
 	mw: z
 		.number()
-		.describe("Registry nameplate capacity that appeared, in MW AC; negative where the registry moved it to another NSP"),
+		.describe(
+			"Registry nameplate capacity that appeared, in MW AC; negative where the registry moved it to another NSP",
+		),
 });
 
 export class SolarCapacityRead extends OpenAPIRoute {
@@ -37,9 +39,7 @@ export class SolarCapacityRead extends OpenAPIRoute {
 						gxp: z.string(),
 						name: z.string().nullable(),
 						months: z.array(monthCapacity),
-						dispatchedSteps: z
-							.array(dispatchedStep)
-							.describe("The EMI capacity counted as dispatched solar farms"),
+						dispatchedSteps: z.array(dispatchedStep).describe("The EMI capacity counted as dispatched solar farms"),
 					}),
 				}),
 			},

@@ -33,7 +33,11 @@ const nearIslington = (lat: string, long: string) =>
 // Every `stepSeconds` of the NZ dates from `from` to `to`, as Unix seconds.
 function nzTimes(from: string, to: string, stepSeconds: number): number[] {
 	const times: number[] = [];
-	for (let time = Date.parse(`${from}T00:00:00Z`) - DAY_MS; time < Date.parse(`${to}T00:00:00Z`) + DAY_MS; time += stepSeconds * 1000) {
+	for (
+		let time = Date.parse(`${from}T00:00:00Z`) - DAY_MS;
+		time < Date.parse(`${to}T00:00:00Z`) + DAY_MS;
+		time += stepSeconds * 1000
+	) {
 		const date = nzDate(new Date(time));
 		if (date >= from && date <= to) times.push(time / 1000);
 	}
@@ -69,21 +73,28 @@ function mockOpenMeteo({ era5Until = "2026-10-21", satelliteUntil = Infinity } =
 			const arrived = (time: number) => time * 1000 <= Date.now() - 30 * 60 * 1000 && time * 1000 < satelliteUntil;
 			return Response.json(
 				lats.map((lat, i) => ({
-					hourly: sky(times, times.map((t) => (!arrived(t) ? null : nearIslington(lat, longs[i]) ? 1000 : 0))),
+					hourly: sky(
+						times,
+						times.map((t) => (!arrived(t) ? null : nearIslington(lat, longs[i]) ? 1000 : 0)),
+					),
 				})),
 			);
 		}
 		const hourly = url.hostname === ARCHIVE;
 		if (!hourly && url.hostname !== FORECAST) return new Response("Not found", { status: 404 });
 		// When the forecast models last ran: before any forecast here.
-		if (url.pathname.startsWith("/data/")) return Response.json({ last_run_availability_time: 0, update_interval_seconds: 6 * 3600 });
+		if (url.pathname.startsWith("/data/"))
+			return Response.json({ last_run_availability_time: 0, update_interval_seconds: 6 * 3600 });
 		const times = nzTimes(from, to, hourly ? 3600 : 900);
 		const value = (time: number, sunny: number, dark: number, lat: string, long: string) =>
 			hourly && nzDate(new Date(time * 1000)) > era5Until ? null : nearIslington(lat, long) ? sunny : dark;
 		return Response.json(
 			lats.map((lat, i) => {
 				const series = {
-					...sky(times, times.map((t) => value(t, 1000, 0, lat, longs[i]))),
+					...sky(
+						times,
+						times.map((t) => value(t, 1000, 0, lat, longs[i])),
+					),
 					temperature_2m: times.map((t) => value(t, 25, 12, lat, longs[i])),
 				};
 				return hourly ? { hourly: series } : { minutely_15: byModel(series, url) };
@@ -99,7 +110,9 @@ function byModel(series: Record<string, unknown>, url: URL) {
 	const { time, ...values } = series;
 	return {
 		time,
-		...Object.fromEntries(models.flatMap((model) => Object.entries(values).map(([key, value]) => [`${key}_${model}`, value]))),
+		...Object.fromEntries(
+			models.flatMap((model) => Object.entries(values).map(([key, value]) => [`${key}_${model}`, value])),
+		),
 	};
 }
 
@@ -188,8 +201,20 @@ describe("runWeatherArchiveJob", () => {
 	it("fetches the newest fortnight ERA5 has, from the archive, for every GXP at once", async () => {
 		const fetch = mockOpenMeteo();
 		expect(await runWeatherArchiveJob(env, new Date())).toEqual([
-			"2026-10-07", "2026-10-08", "2026-10-09", "2026-10-10", "2026-10-11", "2026-10-12", "2026-10-13",
-			"2026-10-14", "2026-10-15", "2026-10-16", "2026-10-17", "2026-10-18", "2026-10-19", "2026-10-20",
+			"2026-10-07",
+			"2026-10-08",
+			"2026-10-09",
+			"2026-10-10",
+			"2026-10-11",
+			"2026-10-12",
+			"2026-10-13",
+			"2026-10-14",
+			"2026-10-15",
+			"2026-10-16",
+			"2026-10-17",
+			"2026-10-18",
+			"2026-10-19",
+			"2026-10-20",
 		]);
 
 		const [archive] = callsTo(fetch, ARCHIVE);
@@ -203,14 +228,20 @@ describe("runWeatherArchiveJob", () => {
 		expect(archive.searchParams.get("latitude")!.split(",")).toHaveLength(2);
 		// The satellite serves UTC days, which start during the NZ day before.
 		const [satellite] = callsTo(fetch, SATELLITE);
-		expect([satellite.searchParams.get("start_date"), satellite.searchParams.get("end_date")]).toEqual(["2026-10-06", "2026-10-20"]);
+		expect([satellite.searchParams.get("start_date"), satellite.searchParams.get("end_date")]).toEqual([
+			"2026-10-06",
+			"2026-10-20",
+		]);
 		expect(callsTo(fetch, FORECAST)).toHaveLength(0);
 
 		const weather = await stored(archivedWeatherKey("2026-10-20"));
 		expect(weather.forecast).toMatchObject({ date: "2026-10-20", model: "era5_seamless" });
 		expect(weather.forecast.times).toHaveLength(24);
 		expect(weather.satellite.times).toHaveLength(144);
-		expect((await days()).map((day: any) => [day.nz_date, day.weather])[0]).toEqual(["2026-10-07", "r2 2026-10-26T01:00:00.000Z"]);
+		expect((await days()).map((day: any) => [day.nz_date, day.weather])[0]).toEqual([
+			"2026-10-07",
+			"r2 2026-10-26T01:00:00.000Z",
+		]);
 	});
 
 	it("works back a fortnight a run to the first capacity snapshot, then stops", async () => {
@@ -218,9 +249,17 @@ describe("runWeatherArchiveJob", () => {
 		await runWeatherArchiveJob(env, new Date());
 		expect((await runWeatherArchiveJob(env, new Date()))[0]).toBe("2026-09-23");
 		expect((await runWeatherArchiveJob(env, new Date()))[0]).toBe("2026-09-09");
-		expect(await runWeatherArchiveJob(env, new Date())).toEqual(
-			["2026-08-31", "2026-09-01", "2026-09-02", "2026-09-03", "2026-09-04", "2026-09-05", "2026-09-06", "2026-09-07", "2026-09-08"],
-		);
+		expect(await runWeatherArchiveJob(env, new Date())).toEqual([
+			"2026-08-31",
+			"2026-09-01",
+			"2026-09-02",
+			"2026-09-03",
+			"2026-09-04",
+			"2026-09-05",
+			"2026-09-06",
+			"2026-09-07",
+			"2026-09-08",
+		]);
 		expect(await runWeatherArchiveJob(env, new Date())).toEqual([]);
 		expect(callsTo(fetch, ARCHIVE)).toHaveLength(4);
 	});
@@ -242,7 +281,9 @@ describe("runWeatherArchiveJob", () => {
 
 	it("fails without storing anything when the archive sends no weather at all", async () => {
 		mockOpenMeteo({ era5Until: "2026-01-01" });
-		await expect(runWeatherArchiveJob(env, new Date())).rejects.toThrow("Open-Meteo sent no ERA5 weather from 2026-10-07 to 2026-10-20");
+		await expect(runWeatherArchiveJob(env, new Date())).rejects.toThrow(
+			"Open-Meteo sent no ERA5 weather from 2026-10-07 to 2026-10-20",
+		);
 		expect(await days()).toEqual([]);
 	});
 
@@ -297,7 +338,11 @@ describe("runWeatherArchiveJob", () => {
 		// W/m² of overcast), each on a full fortnight's background, and the
 		// job past the end of the day.
 		const times: number[] = [];
-		for (let time = Date.parse("2026-10-20T06:00:00+13:00"); time <= Date.parse("2026-10-20T20:00:00+13:00"); time += 600000) {
+		for (
+			let time = Date.parse("2026-10-20T06:00:00+13:00");
+			time <= Date.parse("2026-10-20T20:00:00+13:00");
+			time += 600000
+		) {
 			times.push(time);
 		}
 		const readings = (gxp: string, substation: { lat: number; long: number }, value: number) => ({
@@ -330,7 +375,9 @@ describe("runWeatherArchiveJob", () => {
 		const weather = await stored(archivedWeatherKey("2026-10-20"));
 		expect(weather.forecast.model).toBe("era5_seamless");
 		const noon = weather.satellite.times.indexOf(Date.parse("2026-10-20T12:00:00+13:00"));
-		expect([weather.satellite.locations.ISL.ghiWm2[noon], weather.satellite.locations.ASB.ghiWm2[noon]]).toEqual([1000, 0]);
+		expect([weather.satellite.locations.ISL.ghiWm2[noon], weather.satellite.locations.ASB.ghiWm2[noon]]).toEqual([
+			1000, 0,
+		]);
 		const unavailable = Object.fromEntries((await days()).map((day: any) => [day.nz_date, day.weather_unavailable_at]));
 		expect([unavailable["2026-10-19"], unavailable["2026-10-20"]]).toEqual(["2026-10-26T01:00:00.000Z", null]);
 	});
@@ -343,7 +390,9 @@ describe("runWeatherArchiveJob", () => {
 			INSERT INTO production_days (nz_date, weather) SELECT date, 'r2 earlier' FROM dates`,
 		).run();
 		mockOpenMeteo({ satelliteUntil: 0 });
-		await expect(runWeatherArchiveJob(env, new Date())).rejects.toThrow("Open-Meteo sent no satellite readings from 2026-08-31 to 2026-08-31");
+		await expect(runWeatherArchiveJob(env, new Date())).rejects.toThrow(
+			"Open-Meteo sent no satellite readings from 2026-08-31 to 2026-08-31",
+		);
 		expect((await days()).find((day: any) => day.nz_date === "2026-08-31")).toBeUndefined();
 	});
 
@@ -364,9 +413,15 @@ describe("Rānui's readings", () => {
 	const dashboard: HttpRequest = async (method, path, body) => {
 		if (!path.includes("sid=")) return `0{"sid":"abc"}`;
 		if (method === "POST") {
-			if (body === "40") queued.push(`40{}`, `42${JSON.stringify(["ui-config", "base", { widgets: { hour: { type: "ui-chart", props: { label: "Ranui Solar Output Hour", removeOlder: 60, removeOlderUnit: "60" } } } }])}`);
+			if (body === "40")
+				queued.push(
+					`40{}`,
+					`42${JSON.stringify(["ui-config", "base", { widgets: { hour: { type: "ui-chart", props: { label: "Ranui Solar Output Hour", removeOlder: 60, removeOlderUnit: "60" } } } }])}`,
+				);
 			if (body?.startsWith("42")) {
-				const messages = Array.from({ length: 30 }, (_, i) => ({ _datapoint: { x: NOW - 58 * MINUTE + i * 2 * MINUTE, y: 7.5 } }));
+				const messages = Array.from({ length: 30 }, (_, i) => ({
+					_datapoint: { x: NOW - 58 * MINUTE + i * 2 * MINUTE, y: 7.5 },
+				}));
 				queued.push(`42${JSON.stringify(["widget-load:hour", messages])}`);
 			}
 			return "ok";
@@ -378,7 +433,9 @@ describe("Rānui's readings", () => {
 	it("are stored by the production job and used for Blenheim in place of modelling the farm", async () => {
 		// Blenheim gets no light in these tests, so all its output is Rānui's.
 		await env.DB.batch([
-			env.DB.prepare("INSERT INTO gxps (site_id, name, type, island, lat, long) VALUES ('BLN', 'Blenheim', 'ACSTN', 'south', -41.5, 173.96)"),
+			env.DB.prepare(
+				"INSERT INTO gxps (site_id, name, type, island, lat, long) VALUES ('BLN', 'Blenheim', 'ACSTN', 'south', -41.5, 173.96)",
+			),
 			env.DB.prepare(
 				`INSERT INTO solar_capacity (nsp, gxp, month_end, icp_count, installed_mw, dispatched_mw, step_mw) VALUES
 				('BLN0331MKTLGN', 'BLN', '2026-08-31', 1780, 42, 0, ${RANUI.capacityMw}),
@@ -388,7 +445,9 @@ describe("Rānui's readings", () => {
 		mockOpenMeteo();
 		await runProductionJob(env, new Date(), dashboard);
 
-		const { count } = (await env.DB.prepare("SELECT count(*) AS count FROM farm_readings WHERE farm = 'ranui'").first<{ count: number }>())!;
+		const { count } = (await env.DB.prepare("SELECT count(*) AS count FROM farm_readings WHERE farm = 'ranui'").first<{
+			count: number;
+		}>())!;
 		expect(count).toBe(30);
 		const today = await stored(estimateKey("2026-10-26"));
 		const blenheim = today.gxps.find((gxp: any) => gxp.gxp === "BLN");
@@ -396,9 +455,19 @@ describe("Rānui's readings", () => {
 		const times: string[] = today.profileTimes;
 		const at = (time: string) => blenheim.profileMw[times.indexOf(time)];
 		// Readings run from 1:02pm to 2pm NZ time.
-		expect([at("2026-10-25T23:50:00.000Z"), at("2026-10-26T00:00:00.000Z"), at("2026-10-26T01:00:00.000Z"), at("2026-10-26T01:10:00.000Z")]).toEqual([0, 7.5, 7.5, 0]);
+		expect([
+			at("2026-10-25T23:50:00.000Z"),
+			at("2026-10-26T00:00:00.000Z"),
+			at("2026-10-26T01:00:00.000Z"),
+			at("2026-10-26T01:10:00.000Z"),
+		]).toEqual([0, 7.5, 7.5, 0]);
 		expect(today.meteredFarms).toEqual([
-			{ gxp: "BLN", capacityMw: RANUI.capacityMw, readingsFrom: "2026-10-26T00:02:00.000Z", readingsUntil: "2026-10-26T01:00:00.000Z" },
+			{
+				gxp: "BLN",
+				capacityMw: RANUI.capacityMw,
+				readingsFrom: "2026-10-26T00:02:00.000Z",
+				readingsUntil: "2026-10-26T01:00:00.000Z",
+			},
 		]);
 	});
 
@@ -407,7 +476,9 @@ describe("Rānui's readings", () => {
 		const down: HttpRequest = async () => {
 			throw new Error("connection refused");
 		};
-		await expect(runProductionJob(env, new Date(), down)).rejects.toThrow("Couldn't read Rānui's dashboard: connection refused");
+		await expect(runProductionJob(env, new Date(), down)).rejects.toThrow(
+			"Couldn't read Rānui's dashboard: connection refused",
+		);
 		expect(await env.DATASET.head(estimateKey("2026-10-26"))).not.toBeNull();
 	});
 });
@@ -449,10 +520,22 @@ describe("runAggregateJob", () => {
 			["2026-10-19", "2026-10-25", 2],
 		]);
 		expect((await stored(energyKey("monthly", "2026"))).data).toEqual([
-			{ from: "2026-10-01", to: "2026-10-31", days: 14, totalMwh: round(ISL_MW * 24 * 14), gxps: { ISL: round(ISL_MW * 24 * 14), ASB: 0 } },
+			{
+				from: "2026-10-01",
+				to: "2026-10-31",
+				days: 14,
+				totalMwh: round(ISL_MW * 24 * 14),
+				gxps: { ISL: round(ISL_MW * 24 * 14), ASB: 0 },
+			},
 		]);
 		expect((await stored(energyKey("annual", "all"))).data).toEqual([
-			{ from: "2026-01-01", to: "2026-12-31", days: 14, totalMwh: round(ISL_MW * 24 * 14), gxps: { ISL: round(ISL_MW * 24 * 14), ASB: 0 } },
+			{
+				from: "2026-01-01",
+				to: "2026-12-31",
+				days: 14,
+				totalMwh: round(ISL_MW * 24 * 14),
+				gxps: { ISL: round(ISL_MW * 24 * 14), ASB: 0 },
+			},
 		]);
 
 		// Nothing's changed, so nothing's done again.
@@ -529,7 +612,9 @@ describe("runAggregateJob", () => {
 
 		// EMI revised September's snapshot: days from 30 September are built on it.
 		await env.DB.batch([
-			env.DB.prepare("UPDATE solar_capacity SET installed_mw = 219.694 WHERE nsp = 'ISL0661ORONGN' AND month_end = '2026-09-30'"),
+			env.DB.prepare(
+				"UPDATE solar_capacity SET installed_mw = 219.694 WHERE nsp = 'ISL0661ORONGN' AND month_end = '2026-09-30'",
+			),
 			env.DB.prepare(
 				"INSERT INTO capacity_job_runs (ran_at, latest_month_end, fingerprint, changed) VALUES ('2026-10-26T18:00:00Z', '2026-09-30', 'second', 1)",
 			),

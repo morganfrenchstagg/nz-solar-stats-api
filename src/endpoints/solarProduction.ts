@@ -9,7 +9,9 @@ import { cacheUntilStale } from "./cacheControl";
 const production = z.object({
 	distributedMw: z
 		.number()
-		.describe("Distributed solar capacity estimated for the date, in MW AC: the capacityMonthEnd snapshot plus recent growth since"),
+		.describe(
+			"Distributed solar capacity estimated for the date, in MW AC: the capacityMonthEnd snapshot plus recent growth since",
+		),
 	farmMw: z
 		.number()
 		.describe(
