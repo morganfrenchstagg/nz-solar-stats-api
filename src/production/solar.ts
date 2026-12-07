@@ -68,8 +68,18 @@ export function sunAt(time: number, lat: number, long: number): Sun {
 // Irradiance on a tilted panel, by the Hay–Davies model: the direct beam at
 // its angle to the panel, the diffuse light split between a part around the
 // sun (in proportion to how clear it is) and an even sky, and some light off
-// the ground.
-export function planeOfArrayWm2(sky: Sky, sun: Sun, facing: Facing): number {
+// the ground. With `angularLoss` (Martin and Ruiz's a_r, about 0.16 for
+// glass), light that strikes the glass at a slant is partly reflected off it:
+// the beam and the part around the sun by their angle, the even sky and the
+// ground by fixed shares for the tilt. `beamShare` is the share of the beam
+// and the light around the sun that reaches the panels (rows shading each
+// other with the sun low, say).
+export function planeOfArrayWm2(
+	sky: Sky,
+	sun: Sun,
+	facing: Facing,
+	{ angularLoss, beamShare = 1 }: { angularLoss?: number; beamShare?: number } = {},
+): number {
 	const tilt = facing.tiltDeg * RADIANS;
 	const sunUp = sun.elevationDeg > 0;
 	const cosZenith = Math.sin(sun.elevationDeg * RADIANS);
@@ -87,7 +97,29 @@ export function planeOfArrayWm2(sky: Sky, sun: Sun, facing: Facing): number {
 	const beamRatio = cosIncidence / Math.max(cosZenith, MIN_COS_ZENITH);
 
 	const beam = direct * cosIncidence;
-	const diffuse = Math.max(sky.dhiWm2, 0) * (anisotropy * beamRatio + (1 - anisotropy) * ((1 + Math.cos(tilt)) / 2));
+	const circumsolar = Math.max(sky.dhiWm2, 0) * anisotropy * beamRatio;
+	const isotropic = Math.max(sky.dhiWm2, 0) * (1 - anisotropy) * ((1 + Math.cos(tilt)) / 2);
 	const ground = Math.max(sky.ghiWm2, 0) * GROUND_ALBEDO * ((1 - Math.cos(tilt)) / 2);
-	return beam + diffuse + ground;
+	if (angularLoss === undefined) return (beam + circumsolar) * beamShare + isotropic + ground;
+	const [skyShare, groundShare] = diffuseAngularShares(tilt, angularLoss);
+	return (beam + circumsolar) * beamShare * angularShare(cosIncidence, angularLoss) + isotropic * skyShare + ground * groundShare;
+}
+
+// The share of light at this angle to the glass that gets through, against
+// light square on (Martin and Ruiz, 2001).
+function angularShare(cosIncidence: number, angularLoss: number): number {
+	if (cosIncidence <= 0) return 0;
+	return (1 - Math.exp(-cosIncidence / angularLoss)) / (1 - Math.exp(-1 / angularLoss));
+}
+
+// The same for an even sky and for the ground seen at this tilt, in radians
+// (Martin and Ruiz's approximation, as pvlib has it).
+function diffuseAngularShares(tilt: number, angularLoss: number): [number, number] {
+	const c1 = 4 / (3 * Math.PI);
+	const c2 = angularLoss / 2 - 0.154;
+	const share = (term: number) => 1 - Math.exp((-(c1 + c2 * term) * term) / angularLoss);
+	const sinTilt = Math.sin(tilt);
+	const skyTerm = sinTilt + (Math.PI - tilt - sinTilt) / (1 + Math.cos(tilt));
+	const groundTerm = tilt > 1e-6 ? sinTilt + (tilt - sinTilt) / (1 - Math.cos(tilt)) : 0;
+	return [share(skyTerm), share(groundTerm)];
 }

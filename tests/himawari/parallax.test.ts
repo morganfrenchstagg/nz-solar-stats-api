@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseSegment } from "../../src/himawari/hsd";
-import { CLOUD_HEIGHT_KM, cloudShift, viewGeometry } from "../../src/himawari/parallax";
+import { CLOUD_HEIGHT_KM, cloudShift, SUB_LONGITUDE_DEG, scatteringAngle, viewGeometry } from "../../src/himawari/parallax";
 import { buildSegment, countFor } from "./segment";
 
 const segment = parseSegment(buildSegment(countFor(0.3), Date.parse("2026-12-02T00:08:00Z")));
@@ -42,5 +42,23 @@ describe("cloudShift", () => {
 		expect(cloudShift(segment, CHRISTCHURCH.lat, CHRISTCHURCH.long, night)).toEqual(
 			cloudShift(segment, CHRISTCHURCH.lat, CHRISTCHURCH.long, night, 1.5),
 		);
+	});
+});
+
+describe("scatteringAngle", () => {
+	const view = viewGeometry(CHRISTCHURCH.lat, CHRISTCHURCH.long, SUB_LONGITUDE_DEG);
+	const angle = (time: string) => scatteringAngle(view, Date.parse(time), CHRISTCHURCH.lat, CHRISTCHURCH.long);
+
+	it("is small on summer mornings, with the sun low in the east and Himawari in the west-north-west", () => {
+		expect(angle("2026-11-30T18:30:00Z")).toBeLessThan(60);
+	});
+
+	it("is larger on summer evenings, with the sun in the west-south-west", () => {
+		expect(angle("2026-12-01T07:30:00Z")).toBeGreaterThan(90);
+	});
+
+	it("is largest with the sun towards the satellite: at noon, and on winter evenings", () => {
+		expect(angle("2026-12-01T00:20:00Z")).toBeGreaterThan(130);
+		expect(angle("2026-06-15T04:30:00Z")).toBeGreaterThan(145);
 	});
 });

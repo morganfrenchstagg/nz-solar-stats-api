@@ -52,19 +52,37 @@
 // dark or too bright, or the array model misses at that sun height.
 //
 // Options: --from and --to (NZ dates; default the 14 days to yesterday),
-// --height (default 1.5), --jaxa, --roofs, --pvoutput <dir>, --skip
+// --height (default 1.5), --max-tan-zenith (how far the shadow's taken to
+// reach with the sun low; default the API's), --rows <prefix> (write each
+// scored 10 minutes, with the model with light reflected off the glass, and
+// with none and all of the direct sun reaching the panels, to
+// <prefix>-rows.csv and the sites to <prefix>-sites.csv), --tables
+// <file> (retrieval tables to try, see trial below), --jaxa,
+// --roofs, --pvoutput <dir>, --skip
 // <site,site> (farms' names or roofs' system ids; for farms the default is
 // Kōwhai Park, Puna Komaru, Dannevirke: the first two commissioning through
 // November 2026, and Dannevirke held to 1–2 MW for hours of clear sky some
 // mornings), --cache <dir> (default .cache/himawari).
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lineColumn, observedAt, pixelsInBox, type Segment } from "../src/himawari/hsd.ts";
-import { CLOUD_HEIGHT_KM, cloudShift, viewGeometry } from "../src/himawari/parallax.ts";
-import { background, BACKGROUND_DAYS, BOX_HALF_DEGREES, clearSkyGhi, irradiance, normalisedReflectance, sunGeometry } from "../src/himawari/retrieval.ts";
+import { CLOUD_HEIGHT_KM, cloudShift, scatteringAngle, viewGeometry } from "../src/himawari/parallax.ts";
+import {
+	background,
+	BACKGROUND_DAYS,
+	BOX_HALF_DEGREES,
+	clearSkyGhi,
+	cloudIndex,
+	irradiance,
+	normalisedReflectance,
+	type RetrievalTables,
+	sunGeometry,
+	TABLES,
+} from "../src/himawari/retrieval.ts";
 import { LABEL_DELAY_MS, REFLECTANCE_SCALE, SCAN_MS } from "../src/himawari/store.ts";
 import { blendIrradiance, skyFactors, smoothReadings, STEP_MS } from "../src/production/blend.ts";
-import { arrayOutputMw, FARM, ROOFTOP } from "../src/production/estimate.ts";
+import { arrayOutputMw, beamShare, FARM, ROOFTOP } from "../src/production/estimate.ts";
 import { type Facing, planeOfArrayWm2, type Sky, sunAt } from "../src/production/solar.ts";
 import { averageMw, DISPATCH_URL, type DispatchDay, parseDispatch } from "./dispatch.ts";
 import { cachedAlbedo, decodeScan, type PixelIndex, scanFile, trackerFacing } from "./himawari.ts";
@@ -124,10 +142,24 @@ const cache = option("cache", ".cache/himawari");
 const withJaxa = flag("jaxa");
 const withRoofs = flag("roofs");
 const pvoutput = option("pvoutput", ".cache/pvoutput");
+const maxTanZenith = option("max-tan-zenith", "");
+const rowsTo = option("rows", "");
+// Tables to try in place of the API's: any of its parts, and optionally
+// "months", a set for each NZ month ("2026-01") used for that month's scans
+// (fitted without it, to score it held out).
+const tablesFrom = option("tables", "");
+type TrialTables = Partial<RetrievalTables> & { months?: Record<string, Partial<RetrievalTables>> };
+const trial: TrialTables = tablesFrom ? JSON.parse(readFileSync(tablesFrom, "utf8")) : {};
+const { months: trialMonths, ...trialAll } = trial;
+const allTables: RetrievalTables = { ...TABLES, ...trialAll };
+const monthTables = new Map(Object.entries(trialMonths ?? {}).map(([month, tables]) => [month, { ...allTables, ...tables }]));
+// Martin and Ruiz's a_r for glass, for the model with light reflected off it
+// written with --rows.
+const ANGULAR_LOSS = 0.16;
 const skip = new Set(option("skip", withRoofs ? "" : "Kōwhai Park,Puna Komaru,Dannevirke").split(",").filter(Boolean));
 if (from > to || heights.some((h) => !(h >= 0)) || !existsSync(join(cache, "pixels.json"))) {
 	console.error(
-		"Usage: npm run backtest:himawari -- [--from date] [--to date] [--height km,km...] [--jaxa] [--roofs] [--pvoutput dir] [--skip site,site] [--cache dir]",
+		"Usage: npm run backtest:himawari -- [--from date] [--to date] [--height km,km...] [--max-tan-zenith n] [--rows prefix] [--tables file] [--jaxa] [--roofs] [--pvoutput dir] [--skip site,site] [--cache dir]",
 	);
 	if (!existsSync(join(cache, "pixels.json"))) console.error(`No scans kept in ${cache}: run npm run himawari-scans first.`);
 	process.exit(1);
@@ -171,7 +203,9 @@ interface Fit {
 	name: string;
 	// Output over each scan's 10 minutes in range, MW.
 	outputMw: (number | null)[];
-	model: (sky: Sky, time: number, temperatureC: number) => number;
+	// With `options`, the model with light reflected off the glass, or with
+	// another share of the direct sun reaching the panels.
+	model: (sky: Sky, time: number, temperatureC: number, options?: ModelOptions) => number;
 }
 
 function placed(lat: number, long: number) {
@@ -184,11 +218,26 @@ function placed(lat: number, long: number) {
 	};
 }
 
+interface ModelOptions {
+	angularLoss?: number;
+	beamShare?: number;
+}
+
 type Layout = "fixed 25° N" | "fixed 10° N" | "10° east-west" | "tracker";
 const LAYOUTS: Layout[] = ["fixed 25° N", "fixed 10° N", "10° east-west", "tracker"];
-function farmMw(layout: Layout, capacity: number, sky: Sky, time: number, farm: { lat: number; long: number }, temperatureC: number): number {
+function farmMw(
+	layout: Layout,
+	capacity: number,
+	sky: Sky,
+	time: number,
+	farm: { lat: number; long: number },
+	temperatureC: number,
+	{ angularLoss, beamShare: share }: ModelOptions = {},
+): number {
 	const sun = sunAt(time, farm.lat, farm.long);
-	const output = (mw: number, facing: Facing) => arrayOutputMw(mw, planeOfArrayWm2(sky, sun, facing), temperatureC, FARM);
+	// Trackers turn back from each other's shade, which their facing has.
+	const options = { angularLoss, beamShare: share ?? (layout === "tracker" ? 1 : beamShare(FARM, sun)) };
+	const output = (mw: number, facing: Facing) => arrayOutputMw(mw, planeOfArrayWm2(sky, sun, facing, options), temperatureC, FARM);
 	switch (layout) {
 		case "fixed 25° N":
 			return output(capacity, FARM);
@@ -219,7 +268,8 @@ async function farmSites(): Promise<Site[]> {
 				fits: LAYOUTS.map((layout) => ({
 					name: layout,
 					outputMw,
-					model: (sky: Sky, time: number, temperatureC: number) => farmMw(layout, farm.capacity, sky, time, farm, temperatureC),
+					model: (sky: Sky, time: number, temperatureC: number, options?: ModelOptions) =>
+						farmMw(layout, farm.capacity, sky, time, farm, temperatureC, options),
 				})),
 				outage: (outputs, modelled) => maxOf(outputs) < OUTAGE_PEAK_SHARE * farm.capacity && maxOf(modelled) > 0.8 * farm.capacity,
 			};
@@ -250,10 +300,13 @@ function roofSites(): Site[] {
 		const array = { ...ROOFTOP, dcToAc: panelsMw / inverterMw };
 		const azimuths = ROOF_AZIMUTHS[system.orientation] ?? [0];
 		const tiltDeg = system.tiltDegrees ?? 20;
-		const model = (sky: Sky, time: number, temperatureC: number) => {
+		const model = (sky: Sky, time: number, temperatureC: number, options: ModelOptions = {}) => {
 			const sun = sunAt(time, system.lat, system.long);
 			let mw = 0;
-			for (const azimuthDeg of azimuths) mw += arrayOutputMw(inverterMw / azimuths.length, planeOfArrayWm2(sky, sun, { tiltDeg, azimuthDeg }), temperatureC, array);
+			for (const azimuthDeg of azimuths) {
+				const irradiance = planeOfArrayWm2(sky, sun, { tiltDeg, azimuthDeg }, options);
+				mw += arrayOutputMw(inverterMw / azimuths.length, irradiance, temperatureC, array);
+			}
 			return mw;
 		};
 		sites.push({
@@ -296,12 +349,19 @@ for (let k = 0; k < T; k++) {
 	for (const site of sites) {
 		const sun = sunGeometry(observed[k], site.lat, site.long);
 		heights.forEach((height, h) => {
-			const [rows, columns] = cloudShift(projection, site.lat, site.long, observed[k], height, site.view);
+			const [rows, columns] = maxTanZenith
+				? cloudShift(projection, site.lat, site.long, observed[k], height, site.view, Number(maxTanZenith))
+				: cloudShift(projection, site.lat, site.long, observed[k], height, site.view);
 			let total = 0;
 			let count = 0;
 			for (const position of site.box) {
 				const i = kept.get(position + rows * projection.columns + columns);
-				const value = i === undefined ? null : cachedAlbedo(scan, i);
+				// A box moved past the pixels kept around the site isn't read.
+				if (i === undefined) {
+					count = 0;
+					break;
+				}
+				const value = cachedAlbedo(scan, i);
 				if (value === null) continue;
 				total += value;
 				count++;
@@ -318,8 +378,9 @@ if (missing > 0.05 * daylight) {
 	);
 }
 
-// Sunlight at each scan, as the job works it out once it's caught up.
-function retrieve(site: Site, reflectance: Float64Array): Sky[] {
+// Sunlight at each scan, as the job works it out once it's caught up, with
+// each scan's cloud index kept in `index` if given.
+function retrieve(site: Site, reflectance: Float64Array, index?: Float64Array): Sky[] {
 	const out: Sky[] = [];
 	const history = new Float64Array(BACKGROUND_DAYS * (2 * POOLED_SCANS + 1));
 	for (let k = 0; k < T; k++) {
@@ -335,7 +396,10 @@ function retrieve(site: Site, reflectance: Float64Array): Sky[] {
 		}
 		const base = background(history, count);
 		if (base === null) continue;
-		const sky = irradiance(reflectance[k], base, sunGeometry(observed[k], site.lat, site.long));
+		const tables = monthTables.get(dates[k].slice(0, 7)) ?? allTables;
+		const scattering = scatteringAngle(site.view, observed[k], site.lat, site.long);
+		const sky = irradiance(reflectance[k], base, sunGeometry(observed[k], site.lat, site.long), scattering, tables);
+		if (index) index[k] = cloudIndex(reflectance[k], base, tables);
 		out[k] = { ghiWm2: Math.round(sky.ghiWm2), dniWm2: Math.round(sky.dniWm2), dhiWm2: Math.round(sky.dhiWm2) };
 	}
 	return out;
@@ -362,14 +426,18 @@ function asProduction(site: Site, readings: Sky[]): Sky[] {
 	return out;
 }
 
-// Temperatures at each site.
-const temperatureSeries = await getSeries(
-	"https://historical-forecast-api.open-meteo.com/v1/forecast",
-	"hourly",
-	sites,
-	{ hourly: "temperature_2m", start_date: shiftDate(from, -1), end_date: shiftDate(to, 1), timezone: "GMT", timeformat: "unixtime" },
-	0,
-);
+// Temperatures at each site, kept in the cache folder so reruns over the
+// same sites and days don't spend Open-Meteo's calls again.
+const temperatureParams = { hourly: "temperature_2m", start_date: shiftDate(from, -1), end_date: shiftDate(to, 1), timezone: "GMT", timeformat: "unixtime" };
+const temperatureKey = createHash("sha256")
+	.update(JSON.stringify([temperatureParams, sites.map((site) => [site.lat.toFixed(4), site.long.toFixed(4)])]))
+	.digest("hex")
+	.slice(0, 16);
+const temperatureFile = join(cache, `temperatures-${temperatureKey}.json`);
+const temperatureSeries: Awaited<ReturnType<typeof getSeries>> = existsSync(temperatureFile)
+	? JSON.parse(readFileSync(temperatureFile, "utf8"))
+	: await getSeries("https://historical-forecast-api.open-meteo.com/v1/forecast", "hourly", sites, temperatureParams, 0);
+if (!existsSync(temperatureFile)) writeFileSync(temperatureFile, JSON.stringify(temperatureSeries));
 const temperatures = temperatureSeries.map((series) => {
 	const times = series.time.map((seconds) => seconds * 1000);
 	const values = series.temperature_2m as number[];
@@ -442,11 +510,14 @@ interface SiteResult {
 const bin = (edges: number[], value: number) => edges.findIndex((edge, i) => value >= edge && value < edges[i + 1]);
 
 const results: SiteResult[] = [];
+// With --rows, each scored 10 minutes at each site, for slicing elsewhere.
+const rows = ["site,date,time,elevation,azimuth,clearIndex,ghi,output,model,modelAngular,modelNoBeam,modelFullBeam,cloudIndex,cosZenith,scattering"];
 for (const [f, site] of sites.entries()) {
 	let peak = 0;
 	for (const fit of site.fits) for (const mw of fit.outputMw) if (mw !== null && mw > peak) peak = mw;
 	if (peak < 0.1 * site.capacity) continue;
-	const readings = site.reflectance.map((reflectance) => retrieve(site, reflectance));
+	const index = new Float64Array(T).fill(Number.NaN);
+	const readings = site.reflectance.map((reflectance, h) => retrieve(site, reflectance, h === 0 ? index : undefined));
 	if (jaxa) readings.push(jaxa[f]);
 	const skies = readings.map((r) => asProduction(site, r));
 	const modelOf = (fit: Fit, sky: Sky[]) => labels.map((time, k) => fit.model(sky[k], time, temperatures[f][k]));
@@ -544,6 +615,35 @@ for (const [f, site] of sites.entries()) {
 			cells.set(key, cell);
 		});
 	}
+	if (rowsTo && scores[0]) {
+		labels.forEach((time, k) => {
+			if (!usable(k, outputMw, best.mw, leftOut)) return;
+			const sun = sunAt(time, site.lat, site.long);
+			const clear = skies[0][k].ghiWm2 / clearSkyGhi(sunGeometry(time, site.lat, site.long));
+			const angular = best.fit.model(skies[0][k], time, temperatures[f][k], { angularLoss: ANGULAR_LOSS });
+			const noBeam = best.fit.model(skies[0][k], time, temperatures[f][k], { beamShare: 0 });
+			const fullBeam = best.fit.model(skies[0][k], time, temperatures[f][k], { beamShare: 1 });
+			rows.push(
+				[
+					JSON.stringify(site.name),
+					dates[k],
+					time,
+					sun.elevationDeg.toFixed(2),
+					sun.azimuthDeg.toFixed(1),
+					Number.isFinite(clear) ? clear.toFixed(3) : "",
+					skies[0][k].ghiWm2.toFixed(1),
+					Math.max(outputMw[k]!, 0).toPrecision(5),
+					best.mw[k].toPrecision(5),
+					angular.toPrecision(5),
+					noBeam.toPrecision(5),
+					fullBeam.toPrecision(5),
+					Number.isNaN(index[k]) ? "" : index[k].toFixed(4),
+					sunGeometry(observed[k], site.lat, site.long).cosZenith.toFixed(4),
+					Number.isNaN(observed[k]) ? "" : scatteringAngle(site.view, observed[k], site.lat, site.long).toFixed(1),
+				].join(","),
+			);
+		});
+	}
 	results.push({ site, fit: best.fit.name, days: scores[0]?.days.size ?? 0, leftOut: withOutput - (scores[0]?.days.size ?? 0), clearness, scores, cells });
 	process.stdout.write(".");
 }
@@ -625,6 +725,15 @@ for (const season of ["all days", ...SEASONS]) {
 		});
 		console.log(`  ${label.padEnd(9)}${row.join("")}`);
 	}
+}
+
+if (rowsTo) {
+	writeFileSync(`${rowsTo}-rows.csv`, `${rows.join("\n")}\n`);
+	const siteRows = results.map((r) =>
+		[JSON.stringify(r.site.name), JSON.stringify(r.fit), excluded(r) ? 1 : 0, r.site.lat, r.site.long, r.site.capacity].join(","),
+	);
+	writeFileSync(`${rowsTo}-sites.csv`, `${["site,fit,excluded,lat,long,capacity", ...siteRows].join("\n")}\n`);
+	console.log(`\nWrote ${rows.length - 1} rows to ${rowsTo}-rows.csv and ${results.length} sites to ${rowsTo}-sites.csv`);
 }
 
 // JSON from each URL, a few at a time.

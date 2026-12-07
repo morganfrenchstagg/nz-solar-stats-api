@@ -55,6 +55,7 @@ export function cloudShift(
 	time: number,
 	heightKm = CLOUD_HEIGHT_KM,
 	view = viewGeometry(lat, long, projection.subLongitude),
+	maxTanZenith = MAX_TAN_ZENITH,
 ): [number, number] {
 	if (heightKm === 0) return [0, 0];
 	const away = heightKm * Math.tan(view.zenithDeg * RADIANS);
@@ -62,11 +63,28 @@ export function cloudShift(
 	let north = -away * view.towards[1];
 	const sun = sunAt(time, lat, long);
 	if (sun.elevationDeg > 0) {
-		const toSun = heightKm * Math.min(Math.tan((90 - sun.elevationDeg) * RADIANS), MAX_TAN_ZENITH);
+		const toSun = heightKm * Math.min(Math.tan((90 - sun.elevationDeg) * RADIANS), maxTanZenith);
 		east += toSun * Math.sin(sun.azimuthDeg * RADIANS);
 		north += toSun * Math.cos(sun.azimuthDeg * RADIANS);
 	}
 	const here = lineColumn(projection, lat, long);
 	const there = lineColumn(projection, lat + north / KM_PER_DEGREE, long + east / (KM_PER_DEGREE * Math.cos(lat * RADIANS)));
 	return [Math.round(there.line - here.line), Math.round(there.column - here.column)];
+}
+
+// Himawari-9 sits over the equator at 140.7° E.
+export const SUB_LONGITUDE_DEG = 140.7;
+
+// The angle, in degrees, between the way sunlight travels to a point and the
+// way from it to the satellite: near 0 when the satellite sees a cloud there
+// lit from behind (the sun low in the east, Himawari in the west-north-west:
+// New Zealand's mornings), 180 when the sun's behind the satellite. Clouds
+// scatter light mostly onwards, so they look brightest at small angles.
+export function scatteringAngle(view: View, time: number, lat: number, long: number): number {
+	const sun = sunAt(time, lat, long);
+	const [elevation, azimuth, viewZenith] = [sun.elevationDeg * RADIANS, sun.azimuthDeg * RADIANS, view.zenithDeg * RADIANS];
+	const toSun = [Math.cos(elevation) * Math.sin(azimuth), Math.cos(elevation) * Math.cos(azimuth), Math.sin(elevation)];
+	const toSatellite = [Math.sin(viewZenith) * view.towards[0], Math.sin(viewZenith) * view.towards[1], Math.cos(viewZenith)];
+	const cosine = -(toSun[0] * toSatellite[0] + toSun[1] * toSatellite[1] + toSun[2] * toSatellite[2]);
+	return Math.acos(Math.min(Math.max(cosine, -1), 1)) / RADIANS;
 }

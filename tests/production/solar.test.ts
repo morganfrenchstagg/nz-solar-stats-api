@@ -56,6 +56,25 @@ describe("planeOfArrayWm2", () => {
 		expect(planeOfArrayWm2(overcast, noon, { tiltDeg: 20, azimuthDeg: 270 })).toBeCloseTo(north, 6);
 	});
 
+	it("lets only `beamShare` of the direct sun and the light around it reach the panels", () => {
+		const facing = { tiltDeg: 20, azimuthDeg: 90 };
+		const overcast = { ghiWm2: 200, dniWm2: 0, dhiWm2: 200 };
+		expect(planeOfArrayWm2(overcast, morning, facing, { beamShare: 0 })).toBeCloseTo(planeOfArrayWm2(overcast, morning, facing), 6);
+		const all = planeOfArrayWm2(clear(morning), morning, facing);
+		const none = planeOfArrayWm2(clear(morning), morning, facing, { beamShare: 0 });
+		expect(none).toBeLessThan(all / 2);
+		expect(planeOfArrayWm2(clear(morning), morning, facing, { beamShare: 0.5 })).toBeCloseTo((all + none) / 2, 6);
+	});
+
+	it("with an angular loss, loses little of light square on and much of light at a slant", () => {
+		const sky = clear(noon);
+		const flat = { tiltDeg: 0, azimuthDeg: 0 };
+		const ratio = (sun: typeof noon) => planeOfArrayWm2(clear(sun), sun, flat, { angularLoss: 0.16 }) / planeOfArrayWm2(clear(sun), sun, flat);
+		expect(planeOfArrayWm2(sky, noon, flat, { angularLoss: 0.16 })).toBeLessThan(sky.ghiWm2);
+		expect(ratio(noon)).toBeGreaterThan(0.94);
+		expect(ratio(morning)).toBeLessThan(ratio(noon));
+	});
+
 	it("is zero in the dark", () => {
 		const night = sunAt(Date.parse("2026-12-20T11:00:00Z"), WELLINGTON.lat, WELLINGTON.long);
 		expect(planeOfArrayWm2({ ghiWm2: 0, dniWm2: 0, dhiWm2: 0 }, night, { tiltDeg: 20, azimuthDeg: 0 })).toBe(0);

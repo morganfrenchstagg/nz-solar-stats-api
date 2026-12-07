@@ -10,7 +10,30 @@
 // with JAXA and 10% with the forecast. Through Open-Meteo's Himawari outage
 // from 20 November it missed farms' output by 6% a day, against 9% with the
 // forecast.
-import tables from "./retrievalTables.json" with { type: "json" };
+//
+// With the sun low, how bright a cloud looks depends on where the sun is
+// from the satellite: lit from behind (New Zealand's mornings, the sun in the
+// east and Himawari in the west-north-west), a cloud scatters sunlight on
+// towards the satellite and looks far thicker than it is. So the clear-sky
+// index is scaled by a factor on the cloud index, the sun's height and the
+// scattering angle (scatteringFactor; see scatteringAngle in parallax.ts),
+// fitted to 41 PVOutput rooftops' output on every second day from December
+// 2025 to November 2026, where the sun is under about 32° up. For cloud
+// (index 0.3 or more) it's by the angle: 2.5 to 7 for thick cloud lit from
+// behind with the sun under 15°, 1.2–2 with the sun behind the satellite.
+// Clear readings with the sun under about 13° read too bright whatever the
+// angle (the sun's often behind cloud further off than the pixel), so
+// there it's by the sun's height alone, 0.6–0.85: fitted by angle, it learnt
+// which way the fitted rooftops' trees and neighbours shade them.
+//
+// Leaving out each month in turn, it took the rooftops' miss every 10
+// minutes from 23.9% to 23.4% and each day's from 9.0% to 8.8%. Fitted to
+// one half of the rooftops and tried on the other, each way round, it went
+// from 26.3% to 25.6% and 9.4% to 8.8% on one half, and from 22.1% to 21.7%
+// and 8.7% to 8.9% on the other. On 12 dispatched solar farms over the
+// year, never fitted to, it went from 19.9% to 19.1% every 10 minutes, and
+// from 8.8% to 8.9% each day.
+import fitted from "./retrievalTables.json" with { type: "json" };
 
 // Each pixel is the 0.05° box around its point, averaged.
 export const BOX_HALF_DEGREES = 0.025;
@@ -116,29 +139,53 @@ export function percentile(values: number[], p: number): number {
 	return sorted[low] + (rank - low) * (sorted[high] - sorted[low]);
 }
 
+interface Table {
+	x: number[];
+	cosZenith: number[];
+	values: number[][];
+}
+
+// A factor on the clear-sky index by the cloud index, the sun's height and
+// the scattering angle (see parallax.ts), as one table per angle.
+interface ScatteringTable {
+	x: number[];
+	cosZenith: number[];
+	scatteringDeg: number[];
+	values: number[][][];
+}
+
+export interface RetrievalTables {
+	cloudReflectance: number;
+	clearSkyIndex: Table;
+	diffuseShare: Table;
+	scatteringFactor?: ScatteringTable;
+}
+
+export const TABLES: RetrievalTables = fitted;
+
 export interface Irradiance {
 	ghiWm2: number;
 	dniWm2: number;
 	dhiWm2: number;
 }
 
+// How far a pixel's reflectance is from its background towards thick cloud.
+export function cloudIndex(reflectance: number, backgroundReflectance: number, tables = TABLES): number {
+	return (reflectance - backgroundReflectance) / Math.max(tables.cloudReflectance - backgroundReflectance, 0.05);
+}
+
 // Global, direct normal and diffuse sunlight from a pixel's normalised
-// reflectance and its background.
-export function irradiance(reflectance: number, backgroundReflectance: number, sun: Sun): Irradiance {
-	const cloud = tables.cloudReflectance;
-	const cloudIndex = (reflectance - backgroundReflectance) / Math.max(cloud - backgroundReflectance, 0.05);
+// reflectance and its background, with the sun at `scatteringDeg` to the
+// satellite.
+export function irradiance(reflectance: number, backgroundReflectance: number, sun: Sun, scatteringDeg: number, tables = TABLES): Irradiance {
+	const index = cloudIndex(reflectance, backgroundReflectance, tables);
 	const cosZenith = Math.min(Math.max(sun.cosZenith, MIN_COS_ZENITH), 1);
-	const ghiWm2 = lookUp(tables.clearSkyIndex, cloudIndex, cosZenith) * clearSkyGhi(sun);
+	const factor = tables.scatteringFactor ? lookUpScattering(tables.scatteringFactor, index, cosZenith, scatteringDeg) : 1;
+	const ghiWm2 = lookUp(tables.clearSkyIndex, index, cosZenith) * factor * clearSkyGhi(sun);
 	const clearness = ghiWm2 / Math.max(SOLAR_CONSTANT_WM2 * sun.earthSun * sun.cosZenith, 1);
 	const diffuseShare = Math.min(Math.max(lookUp(tables.diffuseShare, clearness, cosZenith), 0), 1);
 	const dhiWm2 = diffuseShare * ghiWm2;
 	return { ghiWm2, dniWm2: (ghiWm2 - dhiWm2) / cosZenith, dhiWm2 };
-}
-
-interface Table {
-	x: number[];
-	cosZenith: number[];
-	values: number[][];
 }
 
 // A table's value: interpolated along each row, then between the rows for
@@ -153,6 +200,13 @@ function lookUp(table: Table, x: number, cosZenith: number): number {
 	const low = Math.floor(position);
 	const high = Math.min(low + 1, rows.length - 1);
 	return rows[low] + (position - low) * (rows[high] - rows[low]);
+}
+
+// The scattering table's value: each angle's table looked up, then
+// interpolated between the angles, holding the end values.
+function lookUpScattering(table: ScatteringTable, x: number, cosZenith: number, scatteringDeg: number): number {
+	const byAngle = table.values.map((values) => lookUp({ x: table.x, cosZenith: table.cosZenith, values }, x, cosZenith));
+	return interpolate(table.scatteringDeg, byAngle, scatteringDeg);
 }
 
 function interpolate(xs: number[], ys: number[], x: number): number {
