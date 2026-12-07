@@ -244,10 +244,12 @@ export function smoothReadings(times: number[], readings: (number | null)[]): (n
 	});
 }
 
-// Irradiance at each forecast instant: the satellite's up to its latest
-// reading (bridging any gaps), then the forecast, carrying on from how the
-// latest reading as read (`asRead`, if the readings are smoothed) compared
-// with it.
+// Irradiance at each forecast instant: the satellite's from its first
+// reading to its latest (bridging any gaps), and the forecast either side,
+// carrying on from how the reading at that end as read (`asRead`, if the
+// readings are smoothed) compared with it. Before the first reading it's the
+// forecast rather than that reading held back, which, on a day whose night
+// had no readings, put dawn's light on the whole night.
 export function blendIrradiance(
 	satelliteTimes: number[],
 	satellite: (number | null)[],
@@ -260,15 +262,24 @@ export function blendIrradiance(
 		.filter((point): point is readonly [number, number] => point[1] !== null);
 	if (observed.length === 0) return { irradianceWm2: forecast, observedUntil: null };
 
-	const last = observed[observed.length - 1][0];
-	const latest = asRead[satelliteTimes.indexOf(last)] ?? observed[observed.length - 1][1];
 	const forecastPoints = forecastTimes.map((time, i) => [time, forecast[i]] as const);
-	const lastForecast = interpolate(forecastPoints, last);
-	const ratio = lastForecast >= MIN_BRIDGE_FORECAST_WM2 ? Math.min(latest / lastForecast, MAX_BRIDGE_RATIO) : 1;
+	// How a reading as read compared with the forecast then.
+	const ratioAt = ([time, reading]: readonly [number, number]) => {
+		const forecastThen = interpolate(forecastPoints, time);
+		const value = asRead[satelliteTimes.indexOf(time)] ?? reading;
+		return forecastThen >= MIN_BRIDGE_FORECAST_WM2 ? Math.min(value / forecastThen, MAX_BRIDGE_RATIO) : 1;
+	};
+	const first = observed[0][0];
+	const last = observed[observed.length - 1][0];
+	const firstRatio = ratioAt(observed[0]);
+	const lastRatio = ratioAt(observed[observed.length - 1]);
+	const bridged = (forecastWm2: number, ratio: number, awayMs: number) =>
+		forecastWm2 * (1 + (ratio - 1) * Math.exp(-awayMs / BRIDGE_MS));
 	return {
 		irradianceWm2: forecastTimes.map((time, i) => {
+			if (time < first) return bridged(forecast[i], firstRatio, first - time);
 			if (time <= last) return interpolate(observed, time);
-			return forecast[i] * (1 + (ratio - 1) * Math.exp(-(time - last) / BRIDGE_MS));
+			return bridged(forecast[i], lastRatio, time - last);
 		}),
 		observedUntil: last,
 	};

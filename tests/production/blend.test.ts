@@ -206,6 +206,21 @@ describe("blendIrradiance", () => {
 		expect(blendIrradiance(satelliteTimes, satellite, forecastTimes, flatForecast).irradianceWm2[1]).toBe(500);
 	});
 
+	it("uses the forecast before the first reading, not the reading held back", () => {
+		// Dark for the first two hours, with no readings until four hours in.
+		const dawn = forecastTimes.map((time) => (time < 120 * MINUTE ? 0 : 800));
+		const satellite = satelliteTimes.map((time) => (time >= 240 * MINUTE ? 400 : null));
+		const { irradianceWm2, observedUntil } = blendIrradiance(satelliteTimes, satellite, forecastTimes, dawn);
+		const at = (minutes: number) => irradianceWm2[minutes / 15];
+
+		expect(observedUntil).toBe(480 * MINUTE);
+		expect(at(0)).toBe(0);
+		expect(at(105)).toBe(0);
+		// Fading into the first reading's cloudiness, as after the latest.
+		expect(at(240 - BRIDGE_MS / MINUTE)).toBeCloseTo(800 - 400 * Math.exp(-1), 6);
+		expect(at(240)).toBe(400);
+	});
+
 	it("doesn't scale the forecast by a reading taken in the dark", () => {
 		const darkForecast = forecastTimes.map((time) => (time <= 60 * MINUTE ? 10 : 800));
 		const satellite = satelliteTimes.map((time) => (time <= 60 * MINUTE ? 0 : null));

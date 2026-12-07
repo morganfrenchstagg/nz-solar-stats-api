@@ -413,13 +413,16 @@ function asProduction(site: Site, readings: Sky[]): Sky[] {
 		const day = dates.flatMap((d, k) => (d === date ? [k] : []));
 		if (day.length === 0) continue;
 		const times = day.map((k) => labels[k]);
-		const component = (key: keyof Sky) => day.map((k) => (Number.isNaN(readings[k][key]) ? null : readings[k][key]));
+		// Night reads 0, as production's do once scanned.
+		const dark = day.map((k) => sunAt(labels[k], site.lat, site.long).elevationDeg <= 0);
+		const component = (key: keyof Sky) =>
+			day.map((k, i) => (dark[i] ? 0 : Number.isNaN(readings[k][key]) ? null : readings[k][key]));
 		const factors = skyFactors(times, component("ghiWm2"), site.lat, site.long);
 		for (const key of ["ghiWm2", "dniWm2", "dhiWm2"] as const) {
 			const corrected = component(key).map((value, i) => (value === null ? null : value * factors[i]));
 			const { irradianceWm2 } = blendIrradiance(times, smoothReadings(times, corrected), times, times.map(() => 0), corrected);
 			day.forEach((k, i) => {
-				out[k][key] = sunAt(labels[k], site.lat, site.long).elevationDeg > 0 ? irradianceWm2[i] : 0;
+				out[k][key] = dark[i] ? 0 : irradianceWm2[i];
 			});
 		}
 	}
