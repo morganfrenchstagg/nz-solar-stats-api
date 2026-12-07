@@ -1,142 +1,52 @@
 import { createExecutionContext, createScheduledController, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bunzip2 } from "../../src/himawari/bzip2";
-import { albedo, lineColumn, observedAt, parseSegment } from "../../src/himawari/hsd";
 import { HIMAWARI_START, readHimawariScans, SCAN_MS } from "../../src/himawari/ingest";
-import { SUB_LONGITUDE_DEG, scatteringAngle, viewGeometry } from "../../src/himawari/parallax";
-import { irradiance, normalisedReflectance, sunGeometry } from "../../src/himawari/retrieval";
 import {
 	backgroundKey,
 	decodeSlot,
 	encodeSlot,
 	type HimawariState,
-	type IrradianceDay,
 	irradianceKey,
 	LABEL_DELAY_MS,
 	NO_READING,
 	PIXELS_KEY,
 	readJson,
-	REFLECTANCE_SCALE,
 	REFLECTANCE_VERSION,
 	RETRIEVAL_VERSION,
-	type SlotHistory,
 	STATE_KEY,
 	updateRetrieval,
 	writeJson,
 } from "../../src/himawari/store";
 import worker from "../../src/index";
-import { himawariSatellite, type WeatherLocation } from "../../src/production/weather";
 import { CRONS } from "../../src/schedule";
-import { gxpWeatherPoints, pixelsKey, pointKey } from "../../src/weatherPoints";
+import { pixelsKey } from "../../src/weatherPoints";
+import { CLOUDY_SEGMENT_BZ2, COLD_IR_SEGMENT_BZ2, fromBase64, SOUTH_CLOUD_SEGMENT_BZ2 } from "./fixtures";
 import {
-	CLEAR_SEGMENT_BZ2,
-	CLOUDY_SEGMENT_BZ2,
-	COLD_IR_SEGMENT_BZ2,
-	fromBase64,
-	SOUTH_CLOUD_SEGMENT_BZ2,
-	WARM_IR_SEGMENT_BZ2,
-} from "./fixtures";
+	CLEAR,
+	DAY,
+	dayOf,
+	expectedGhi,
+	ISLINGTON,
+	KEYS,
+	MINUTE,
+	mockBucket,
+	resetHimawari,
+	run,
+	SCAN,
+	seedHistory,
+	state,
+	WARM_IR,
+} from "./helpers";
 
-// The fixtures' scan: 1pm in NZ on 2 December 2026.
-const SCAN = Date.parse("2026-12-02T00:00:00Z");
-const MINUTE = 60 * 1000;
-const DAY = 24 * 60 * MINUTE;
-const CLEAR = fromBase64(CLEAR_SEGMENT_BZ2);
 const CLOUDY = fromBase64(CLOUDY_SEGMENT_BZ2);
 const SOUTH_CLOUD = fromBase64(SOUTH_CLOUD_SEGMENT_BZ2);
-const WARM_IR = fromBase64(WARM_IR_SEGMENT_BZ2);
 const COLD_IR = fromBase64(COLD_IR_SEGMENT_BZ2);
-const ISLINGTON_POINTS = gxpWeatherPoints("ISL", { lat: -43.55, long: 172.48 });
-const ISLINGTON: WeatherLocation = { id: "ISL", ...ISLINGTON_POINTS, openMeteoPixels: ISLINGTON_POINTS.pixels };
-const KEYS = ISLINGTON.pixels.map(pointKey);
-
-// Serves each scan's segment 9 as `scene` has it, a file or a status, and
-// band 13's as `infrared` has it.
-function mockBucket(
-	scene: (scan: number) => Uint8Array | number = () => CLEAR,
-	infrared: (scan: number) => Uint8Array | number = () => WARM_IR,
-) {
-	return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-		const url = String(input instanceof Request ? input.url : input);
-		const [, date, time, band] = url.match(/HS_H09_(\d{8})_(\d{4})_B(02|13)_FLDK_R[12]0_S0910\.DAT\.bz2$/)!;
-		const scan = Date.parse(
-			`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}T${time.slice(0, 2)}:${time.slice(2)}:00Z`,
-		);
-		const result = (band === "02" ? scene : infrared)(scan);
-		return typeof result === "number" ? new Response("", { status: result }) : new Response(result);
-	});
-}
 
 // The scans read, leaving out checks for whether one has landed, and band 13.
 const scansFetched = (fetch: ReturnType<typeof mockBucket>, band = "02") =>
 	fetch.mock.calls
 		.filter(([input, init]) => init?.method !== "HEAD" && String(input).includes(`_B${band}_`))
 		.map(([input]) => String(input).match(/_(\d{4})_B\d\d_/)![1]);
-
-const run = (now: number, options: { start?: number; maxScans?: number } = {}) =>
-	readHimawariScans(env, new Date(now), options);
-
-const state = () => readJson<HimawariState>(env.DATASET, STATE_KEY);
-const dayOf = async (date = "2026-12-02") => (await readJson<IrradianceDay>(env.DATASET, irradianceKey(date)))!;
-
-// Each of Islington's pixels' normalised reflectance in a scene, as stored.
-function reflectances(file: Uint8Array) {
-	const segment = parseSegment(bunzip2(file));
-	const observed = observedAt(segment, lineColumn(segment, -41, 174).line);
-	return ISLINGTON.pixels.map(({ lat, long }) => {
-		const sun = sunGeometry(observed, lat, long);
-		const reflectance = normalisedReflectance(albedo(segment, 75, 100)!, sun)!;
-		const scattering = scatteringAngle(viewGeometry(lat, long, SUB_LONGITUDE_DEG), observed, lat, long);
-		return { sun, scattering, stored: Math.round(reflectance * REFLECTANCE_SCALE) };
-	});
-}
-
-// What Islington should read in a scene, its pixels weighted by their
-// people, where every pixel's background is as the clear scene has it.
-function expectedGhi(file: Uint8Array): number {
-	const clear = reflectances(CLEAR);
-	const scene = reflectances(file);
-	let total = 0;
-	let weight = 0;
-	ISLINGTON.pixels.forEach((pixel, i) => {
-		const { ghiWm2 } = irradiance(
-			scene[i].stored / REFLECTANCE_SCALE,
-			clear[i].stored / REFLECTANCE_SCALE,
-			scene[i].sun,
-			scene[i].scattering,
-		);
-		total += ghiWm2 * pixel.weight;
-		weight += pixel.weight;
-	});
-	return Math.round(total / weight);
-}
-
-// The fortnight of scans before SCAN within half an hour of its time of day,
-// all read, with each of Islington's pixels as the clear scene has them.
-async function seedHistory() {
-	const clear = reflectances(CLEAR).map(({ stored }) => stored);
-	await writeJson(env.DATASET, PIXELS_KEY, KEYS);
-	const slots = new Map<string, SlotHistory>();
-	for (let offset = -3; offset <= 3; offset++) {
-		for (let back = 1; back < 14; back++) {
-			const iso = new Date(SCAN + offset * SCAN_MS - back * DAY).toISOString();
-			const time = iso.slice(11, 16).replace(":", "");
-			const slot = slots.get(time) ?? new Map();
-			slot.set(iso.slice(0, 10), Int16Array.from(clear));
-			slots.set(time, slot);
-		}
-	}
-	await Promise.all([...slots].map(([time, slot]) => env.DATASET.put(backgroundKey(time), encodeSlot(slot))));
-	const seeded: HimawariState = {
-		start: SCAN - 20 * DAY,
-		live: SCAN - SCAN_MS,
-		pending: [],
-		failures: {},
-		incomplete: [],
-		retrieval: RETRIEVAL_VERSION,
-	};
-	await writeJson(env.DATASET, STATE_KEY, seeded);
-}
 
 // As if what's kept of each scan was kept as now, but the sunlight was worked
 // out from it differently.
@@ -146,16 +56,7 @@ async function onlyWorkedOutDifferently() {
 	await writeJson(env.DATASET, STATE_KEY, before);
 }
 
-beforeEach(async () => {
-	const { objects } = await env.DATASET.list({ prefix: "himawari/" });
-	if (objects.length > 0) await env.DATASET.delete(objects.map((object) => object.key));
-	await env.DB.batch([
-		env.DB.prepare("DELETE FROM gxps"),
-		env.DB.prepare(
-			"INSERT INTO gxps (site_id, name, type, island, lat, long) VALUES ('ISL', 'Islington', 'ACSTN', 'south', -43.55, 172.48)",
-		),
-	]);
-});
+beforeEach(resetHimawari);
 afterEach(() => {
 	vi.restoreAllMocks();
 });
@@ -537,82 +438,5 @@ describe("updateRetrieval", () => {
 		const state = read(RETRIEVAL_VERSION);
 		updateRetrieval(state);
 		expect(state).toEqual(read(RETRIEVAL_VERSION));
-	});
-});
-
-describe("himawariSatellite", () => {
-	it("gives a day's readings at each location, reading 0 at night once it's been read", async () => {
-		await seedHistory();
-		// Read from midnight in NZ.
-		const seeded = (await state())!;
-		await writeJson(env.DATASET, STATE_KEY, { ...seeded, live: Date.parse("2026-12-01T11:00:00Z") - SCAN_MS });
-		mockBucket();
-		const now = new Date(SCAN + 20 * MINUTE);
-		await run(now.getTime(), { maxScans: 1000 });
-
-		const day = (await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now))!;
-		expect(day.times).toHaveLength(144);
-		const at = (iso: string) => day.locations.ISL.ghiWm2[day.times.indexOf(Date.parse(iso))];
-		// 1am in NZ.
-		expect(at("2026-12-01T12:00:00Z")).toBe(0);
-		expect(at("2026-12-02T00:10:00Z")).toBe(expectedGhi(CLEAR));
-		// Not scanned yet.
-		expect(at("2026-12-02T00:20:00Z")).toBeNull();
-		expect(day.pixels.ISL).toBe(pixelsKey(ISLINGTON.pixels));
-	});
-
-	it("reads 0 at night while the backlog reads the day again", async () => {
-		await seedHistory();
-		const seeded = (await state())!;
-		await writeJson(env.DATASET, STATE_KEY, { ...seeded, live: Date.parse("2026-12-01T11:00:00Z") - SCAN_MS });
-		mockBucket();
-		const now = new Date(SCAN + 20 * MINUTE);
-		await run(now.getTime(), { maxScans: 1000 });
-		// As when RETRIEVAL_VERSION changes: every scan so far is to be read again.
-		const read = (await state())!;
-		await writeJson(env.DATASET, STATE_KEY, { ...read, pending: [[read.start, read.live]] });
-
-		const day = (await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now))!;
-		const at = (iso: string) => day.locations.ISL.ghiWm2[day.times.indexOf(Date.parse(iso))];
-		expect(at("2026-12-01T12:00:00Z")).toBe(0);
-		expect(at("2026-12-02T00:10:00Z")).toBe(expectedGhi(CLEAR));
-		// Tonight hasn't been scanned yet.
-		expect(at("2026-12-02T10:00:00Z")).toBeNull();
-	});
-
-	it("gives back the day it's given while the readings of it haven't changed", async () => {
-		await seedHistory();
-		mockBucket();
-		const now = new Date(SCAN + 20 * MINUTE);
-		await run(now.getTime());
-		const first = (await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now))!;
-		expect(await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now, { previous: first })).toBe(first);
-
-		const later = new Date(now.getTime() + 10 * MINUTE);
-		await run(later.getTime());
-		const second = (await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", later, { previous: first }))!;
-		expect(second).not.toBe(first);
-		expect(second.himawari).not.toBe(first.himawari);
-	});
-
-	it("only gives a day whose backgrounds are all complete when asked to", async () => {
-		mockBucket();
-		const now = new Date(SCAN + 20 * MINUTE);
-		await run(now.getTime(), { start: SCAN - 4 * DAY, maxScans: 1000 });
-		expect(await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now)).not.toBeNull();
-		expect(await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now, { complete: true })).toBeNull();
-	});
-
-	it("is null for a day with no readings yet, and at a location whose pixels have moved", async () => {
-		mockBucket();
-		const now = new Date(SCAN + 20 * MINUTE);
-		await run(now.getTime(), { start: SCAN - 30 * MINUTE });
-		expect(await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now)).toBeNull();
-		expect(await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-03", now)).toBeNull();
-
-		await seedHistory();
-		await run(now.getTime());
-		const moved = { ...ISLINGTON, pixels: ISLINGTON.pixels.slice(0, 3) };
-		expect(await himawariSatellite(env.DATASET, [moved], "2026-12-02", now)).toBeNull();
 	});
 });

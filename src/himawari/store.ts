@@ -147,7 +147,7 @@ export interface IrradianceDay {
 	gxps: Record<string, GxpReadings>;
 }
 
-// A GXP's readings, W/m², where they were taken (see himawariPixels).
+// A GXP's readings, W/m², and the pixels they were taken at (see pixelsKey).
 export interface GxpReadings {
 	pixels: string;
 	ghi: (number | null)[];

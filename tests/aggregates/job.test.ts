@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runWeatherArchiveJob } from "../../src/aggregates/archive";
 import { runAggregateJob } from "../../src/aggregates/job";
 import { archivedWeatherKey, energyKey, tenMinuteKey } from "../../src/aggregates/store";
-import { type HimawariState, type IrradianceDay, irradianceKey, STATE_KEY, writeJson } from "../../src/himawari/store";
 import worker from "../../src/index";
 import { CRONS } from "../../src/schedule";
 import { FORECAST_MODELS, SKY_FACTORS } from "../../src/production/blend";
@@ -12,7 +11,7 @@ import type { HttpRequest } from "../../src/production/dashboard";
 import { estimateKey, runProductionJob } from "../../src/production/job";
 import { RANUI, storeRanuiReadings } from "../../src/production/ranui";
 import { nzDate } from "../../src/nzTime";
-import { gxpWeatherPoints, pixelsKey } from "../../src/weatherPoints";
+import { overcastReadings } from "../himawari/overcastReadings";
 
 // 2pm on Monday 26 October in NZ. ERA5 is five days behind, so the archive
 // is asked for days up to the 20th.
@@ -334,44 +333,14 @@ describe("runWeatherArchiveJob", () => {
 
 	it("takes a day's satellite readings from Himawari's scans where they cover it", async () => {
 		mockOpenMeteo({ satelliteUntil: 0 });
-		// The scans' readings of the 20th, from 6am to 8pm (Islington under 1000
-		// W/m² of overcast), each on a full fortnight's background, and the
-		// job past the end of the day.
-		const times: number[] = [];
-		for (
-			let time = Date.parse("2026-10-20T06:00:00+13:00");
-			time <= Date.parse("2026-10-20T20:00:00+13:00");
-			time += 600000
-		) {
-			times.push(time);
-		}
-		const readings = (gxp: string, substation: { lat: number; long: number }, value: number) => ({
-			pixels: pixelsKey(gxpWeatherPoints(gxp, substation).pixels),
-			ghi: times.map(() => value),
-			dni: times.map(() => 0),
-			dhi: times.map(() => value),
-		});
-		const day: IrradianceDay = {
-			revision: 1,
-			times,
-			observed: times,
-			history: times.map(() => 14),
-			gxps: {
-				ISL: readings("ISL", { lat: ISLINGTON_LAT, long: 172.5 }, 1000),
-				ASB: readings("ASB", { lat: -43.9, long: 171.8 }, 0),
-			},
-		};
-		await writeJson(env.DATASET, irradianceKey("2026-10-20"), day);
-		const state: HimawariState = {
-			start: Date.parse("2026-10-01T00:00:00Z"),
-			live: Date.parse("2026-10-21T01:00:00+13:00"),
-			pending: [],
-			failures: {},
-			incomplete: [],
-		};
-		await writeJson(env.DATASET, STATE_KEY, state);
+		// The scans' readings of the 20th, Islington under 1000 W/m² of
+		// overcast from 6am to 8pm and dark the rest, each on a full
+		// fortnight's background.
+		const daylight = (time: number) =>
+			time >= Date.parse("2026-10-20T06:00:00+13:00") && time <= Date.parse("2026-10-20T20:00:00+13:00");
+		const himawari = overcastReadings("2026-10-20", (gxp, time) => (gxp === "ISL" && daylight(time) ? 1000 : 0));
 
-		expect(await runWeatherArchiveJob(env, new Date())).toContain("2026-10-20");
+		expect(await runWeatherArchiveJob(env, new Date(), himawari)).toContain("2026-10-20");
 		const weather = await stored(archivedWeatherKey("2026-10-20"));
 		expect(weather.forecast.model).toBe("era5_seamless");
 		const noon = weather.satellite.times.indexOf(Date.parse("2026-10-20T12:00:00+13:00"));
