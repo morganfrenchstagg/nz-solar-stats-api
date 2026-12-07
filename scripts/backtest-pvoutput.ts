@@ -20,6 +20,7 @@ import { PvOutput, PvOutputError, type SystemInfo } from "./pvoutput.ts";
 import {
 	clearnessIndex,
 	correlation,
+	distanceKm,
 	fetchWeather,
 	median,
 	modelKwh,
@@ -274,12 +275,4 @@ function report(results: SystemResult[]) {
 
 function sum(values: number[]): number {
 	return values.reduce((total, value) => total + value, 0);
-}
-
-function distanceKm(a: { lat: number; long: number }, b: { lat: number; long: number }): number {
-	const radians = (degrees: number) => (degrees * Math.PI) / 180;
-	const h =
-		Math.sin(radians(b.lat - a.lat) / 2) ** 2 +
-		Math.cos(radians(a.lat)) * Math.cos(radians(b.lat)) * Math.sin(radians(b.long - a.long) / 2) ** 2;
-	return 2 * 6371 * Math.asin(Math.sqrt(h));
 }
