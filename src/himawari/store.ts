@@ -28,6 +28,8 @@ export interface HimawariState {
 	stale?: [number, number];
 	// Scans, as [oldest, newest], whose sunlight is still to be worked out
 	// again from what's kept of them, newest first, after only that changed.
+	// What's kept goes back a fortnight and a bit once the backlog's read:
+	// older scans' rows stay as they were.
 	rework?: [number, number];
 }
 
@@ -44,9 +46,9 @@ export const REFLECTANCE_VERSION = 4;
 export const STATE_KEY = "himawari/state.json";
 
 // Sets every scan dealt with so far to be read again, or only worked out
-// again, if the way scans were read (state.retrieval) isn't the way they're
-// read now (`retrieval`, of which `reflectance` is the last to have changed
-// what's kept of them).
+// again (as far back as what's kept of them goes), if the way scans were
+// read (state.retrieval) isn't the way they're read now (`retrieval`, of
+// which `reflectance` is the last to have changed what's kept of them).
 export function updateRetrieval(
 	state: HimawariState,
 	retrieval = RETRIEVAL_VERSION,

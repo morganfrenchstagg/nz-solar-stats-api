@@ -403,6 +403,47 @@ describe("readHimawariScans", () => {
 		expect(await run(SCAN + 20 * MINUTE)).toMatchObject({ recomputed: 1, rework: null });
 	});
 
+	it("leaves a row as it was when what was kept of its scan has gone", async () => {
+		await seedHistory();
+		mockBucket();
+		await run(SCAN + 20 * MINUTE);
+		// As worked out before; what was kept of its scan since dropped.
+		const before = await dayOf();
+		const row = before.times.indexOf(SCAN + LABEL_DELAY_MS);
+		before.gxps.ISL.ghi[row] = 1;
+		await writeJson(env.DATASET, irradianceKey("2026-12-02"), before);
+		const slot = decodeSlot(await (await env.DATASET.get(backgroundKey("0000")))!.arrayBuffer());
+		slot.delete("2026-12-02");
+		await env.DATASET.put(backgroundKey("0000"), encodeSlot(slot));
+		await onlyWorkedOutDifferently();
+
+		expect(await run(SCAN + 20 * MINUTE)).toMatchObject({ read: 0, recomputed: 0, rework: null });
+		expect((await dayOf()).gxps.ISL.ghi[row]).toBe(1);
+	});
+
+	it("works rows out again only as far back as it keeps what it read, leaving older ones as they were", async () => {
+		await seedHistory();
+		// A row from a month back, as worked out then, on too little background.
+		const old = SCAN - 30 * DAY;
+		const oldDate = "2026-11-02";
+		await writeJson(env.DATASET, irradianceKey(oldDate), {
+			revision: 0,
+			times: [old + LABEL_DELAY_MS],
+			observed: [old],
+			history: [2],
+			gxps: { ISL: { pixels: himawariPixels(ISLINGTON), ghi: [5], dni: [5], dhi: [5] } },
+		});
+		await writeJson(env.DATASET, STATE_KEY, { ...(await state())!, start: old - DAY, incomplete: [oldDate] });
+		mockBucket();
+		await run(SCAN + 20 * MINUTE);
+		await onlyWorkedOutDifferently();
+
+		expect(await run(SCAN + 20 * MINUTE)).toMatchObject({ recomputed: 1, rework: null });
+		expect((await dayOf(oldDate)).gxps.ISL.ghi).toEqual([5]);
+		expect((await dayOf()).gxps.ISL.ghi).toEqual([expectedGhi(CLEAR)]);
+		expect((await state())!.incomplete).not.toContain(oldDate);
+	});
+
 	it("works out early readings again once their backgrounds fill in", async () => {
 		mockBucket();
 		// The newest scan first, with no history yet; then two days back, not

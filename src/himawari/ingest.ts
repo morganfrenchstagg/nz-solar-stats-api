@@ -19,8 +19,10 @@
 // going back. Rows worked out before enough of either had been read are
 // worked out again once it has. When the way readings are worked out changes
 // (RETRIEVAL_VERSION), every row read so far is worked out again, newest
-// first, from the reflectances kept; if what's kept has changed too
-// (REFLECTANCE_VERSION), every scan is read again, newest first, the old
+// first, from the reflectances kept: those of the last fortnight and a bit,
+// once the backlog's read, so older rows stay as they were (rather than
+// emptied, as they were before 8 December 2026). If what's kept has changed
+// too (REFLECTANCE_VERSION), every scan is read again, newest first, the old
 // reflectances standing in for backgrounds until enough have been. Before,
 // every scan was read again with backgrounds only from those that had been,
 // which left the day's readings empty for the hour it took to read four days.
@@ -97,8 +99,9 @@ const LIVE_SCANS = 3;
 const MAX_SCANS_PER_RUN = 60;
 const RUN_BUDGET_MS = 3 * 60 * 1000;
 // Rows worked out again in a run, as backgrounds fill in or after only the
-// sunlight's working out changes: about 25 ms of CPU each, so a month's
-// ~2,900 rows are worked out again in about ten runs, the newest first.
+// sunlight's working out changes: about 25 ms of CPU each, so the ~1,500
+// rows whose reflectances are kept are worked out again in five runs or so,
+// the newest first.
 const MAX_RECOMPUTED_PER_RUN = 300;
 // Scans this far either side of the time of day count towards the background.
 const POOLED_SCANS = 3;
@@ -345,45 +348,47 @@ class Run {
 
 	// Works out again, newest first, the sunlight of scans already read, from
 	// the reflectances kept of them. Scans still to be read are worked out
-	// when they are.
+	// when they are, and those from before keepFrom() stay as they were.
 	async rework(): Promise<void> {
 		const { state } = this;
 		const range = state.rework;
 		if (!range) return;
+		const keepFrom = this.keepFrom();
 		while (range[1] >= range[0] && this.recomputed < this.maxRecomputed && Date.now() - this.started < RUN_BUDGET_MS) {
 			const scan = range[1];
+			if (utcDate(scan) < keepFrom) break;
 			if (isDaylight(scan) && dealtWith(state, scan)) {
 				const label = scan + LABEL_DELAY_MS;
 				const date = nzDate(new Date(label));
 				const row = (await this.day(date)).times.indexOf(label);
-				if (row !== -1) {
-					await this.workOut(date, row);
-					this.recomputed++;
-				}
+				if (row !== -1 && (await this.workOut(date, row))) this.recomputed++;
 			}
 			range[1] -= SCAN_MS;
 		}
-		if (range[1] < range[0]) delete state.rework;
+		if (range[1] < range[0] || utcDate(range[1]) < keepFrom) delete state.rework;
 	}
 
 	// Works out again, newest first, rows whose backgrounds have filled in
 	// enough since: to MIN_BACKGROUND_DAYS, or all BACKGROUND_DAYS.
 	async recompute(): Promise<void> {
 		const { state } = this;
+		const keepFrom = this.keepFrom();
 		for (const date of [...state.incomplete].sort().reverse()) {
 			const day = await this.day(date);
 			let short = false;
 			for (let row = 0; row < day.times.length; row++) {
-				if (day.history[row] >= BACKGROUND_DAYS) continue;
+				const scan = day.times[row] - LABEL_DELAY_MS;
+				// Too old to work out again: it stays as it is.
+				if (day.history[row] >= BACKGROUND_DAYS || utcDate(scan) < keepFrom) continue;
 				// A row whose scan is to be read again is worked out when it is.
-				if (!dealtWith(state, day.times[row] - LABEL_DELAY_MS)) {
+				if (!dealtWith(state, scan)) {
 					short = true;
 					continue;
 				}
-				const days = this.backgroundDays(day.times[row] - LABEL_DELAY_MS).current;
+				const days = this.backgroundDays(scan).current;
 				const due = (day.history[row] < MIN_BACKGROUND_DAYS && days >= MIN_BACKGROUND_DAYS) || days >= BACKGROUND_DAYS;
 				if (due && this.recomputed < this.maxRecomputed) {
-					await this.workOut(date, row);
+					if (!(await this.workOut(date, row))) continue;
 					this.recomputed++;
 				}
 				if (day.history[row] < BACKGROUND_DAYS) short = true;
@@ -405,14 +410,20 @@ class Run {
 		this.dirtyDays.clear();
 	}
 
-	// Writes a time of day's history, without the days no background needs:
-	// those more than a fortnight and a bit before anything still to read.
+	// Writes a time of day's history, without the days before keepFrom().
 	private async writeSlot(time: string, history: SlotHistory): Promise<void> {
-		const { state } = this;
-		const oldest = Math.min(state.live, ...state.pending.map(([from]) => from));
-		const keepFrom = utcDate(oldest - KEEP_DAYS * DAY_MS);
+		const keepFrom = this.keepFrom();
 		for (const date of history.keys()) if (date < keepFrom) history.delete(date);
 		await this.bucket.put(backgroundKey(time), encodeSlot(history));
+	}
+
+	// The first UTC date whose reflectances are kept: no background needs
+	// those more than a fortnight and a bit before anything still to read.
+	// Older ones have been dropped, so their rows can't be worked out again.
+	private keepFrom(): string {
+		const { state } = this;
+		const oldest = Math.min(state.live, ...state.pending.map(([from]) => from));
+		return utcDate(oldest - KEEP_DAYS * DAY_MS);
 	}
 
 	// Reads a scan, unless it's dark. "stop" leaves it for the next run.
@@ -513,10 +524,13 @@ class Run {
 		await this.workOut(date, at);
 	}
 
-	// A row's sunlight at every pixel, averaged over each GXP's.
-	private async workOut(date: string, row: number): Promise<void> {
+	// A row's sunlight at every pixel, averaged over each GXP's, unless
+	// what was kept of its scan has gone: then it's left as it was (false).
+	private async workOut(date: string, row: number): Promise<boolean> {
 		const day = await this.day(date);
 		const scan = day.times[row] - LABEL_DELAY_MS;
+		const own = (await this.slot(utcTime(scan))).get(utcDate(scan));
+		if (!own) return false;
 		const { days, current } = this.backgroundDays(scan);
 		const history: Int16Array[] = [];
 		for (const back of days) {
@@ -526,11 +540,10 @@ class Run {
 				if (values) history.push(values);
 			}
 		}
-		const own = (await this.slot(utcTime(scan))).get(utcDate(scan));
 		const readings = new Map<number, Irradiance | null>();
 		this.views ??= this.points.map((point) => viewGeometry(point.lat, point.long, SUB_LONGITUDE_DEG));
 		for (const [i, point] of this.points.entries()) {
-			const reflectance = own?.[point.index];
+			const reflectance = own[point.index];
 			let reading: Irradiance | null = null;
 			if (reflectance !== undefined && reflectance !== NO_READING) {
 				let count = 0;
@@ -573,6 +586,7 @@ class Run {
 		day.history[row] = current;
 		if (current < BACKGROUND_DAYS && !this.state.incomplete.includes(date)) this.state.incomplete.push(date);
 		this.dirtyDays.add(date);
+		return true;
 	}
 
 	// The days (back from the scan, so negative is after it) whose scans
