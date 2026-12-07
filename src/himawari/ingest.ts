@@ -16,7 +16,12 @@
 // read: the one before it, once the job is up to date, or the one after it,
 // going back. Rows worked out before enough of either had been read are
 // worked out again once it has. When the way readings are worked out changes
-// (RETRIEVAL_VERSION), every scan read so far is read again, newest first.
+// (RETRIEVAL_VERSION), every row read so far is worked out again, newest
+// first, from the reflectances kept; if what's kept has changed too
+// (REFLECTANCE_VERSION), every scan is read again, newest first, the old
+// reflectances standing in for backgrounds until enough have been. Before,
+// every scan was read again with backgrounds only from those that had been,
+// which left the day's readings empty for the hour it took to read four days.
 import { gxpWeatherPoints } from "../production/locations";
 import { himawariPixels, nzDate } from "../production/weather";
 import { bunzip2 } from "./bzip2";
@@ -39,12 +44,14 @@ import {
 	type HimawariState,
 	type IrradianceDay,
 	irradianceKey,
+	isStale,
 	LABEL_DELAY_MS,
 	NO_READING,
 	PIXELS_KEY,
 	pixelKey,
 	readJson,
 	REFLECTANCE_SCALE,
+	REFLECTANCE_VERSION,
 	RETRIEVAL_VERSION,
 	SCAN_MS,
 	type SlotHistory,
@@ -77,6 +84,9 @@ const LIVE_SCANS = 3;
 // starting new ones after RUN_BUDGET_MS.
 const MAX_SCANS_PER_RUN = 60;
 const RUN_BUDGET_MS = 3 * 60 * 1000;
+// Rows worked out again in a run, as backgrounds fill in or after only the
+// sunlight's working out changes: about 25 ms of CPU each, so a month's
+// ~2,900 rows are worked out again in about ten runs, the newest first.
 const MAX_RECOMPUTED_PER_RUN = 300;
 // Scans this far either side of the time of day count towards the background.
 const POOLED_SCANS = 3;
@@ -105,9 +115,11 @@ const MAX_CACHED_SLOTS = 48;
 export interface HimawariRun {
 	read: number;
 	recomputed: number;
-	// The newest scan dealt with, and the newest still to read behind it, ISO.
+	// The newest scan dealt with, the newest still to read behind it, and the
+	// newest whose sunlight is still to be worked out again, ISO.
 	live: string | null;
 	backlog: string | null;
+	rework: string | null;
 }
 
 // The Himawari job (see CRONS.himawari).
@@ -123,7 +135,7 @@ export async function runHimawariJob(env: Env, now: Date): Promise<HimawariRun> 
 export async function readHimawariScans(
 	env: Env,
 	now: Date,
-	{ start = HIMAWARI_START, maxScans = MAX_SCANS_PER_RUN } = {},
+	{ start = HIMAWARI_START, maxScans = MAX_SCANS_PER_RUN, maxRecomputed = MAX_RECOMPUTED_PER_RUN } = {},
 ): Promise<HimawariRun> {
 	const bucket = env.DATASET;
 	const latest = Math.floor((now.getTime() - AVAILABLE_AFTER_MS) / SCAN_MS) * SCAN_MS;
@@ -140,20 +152,30 @@ export async function readHimawariScans(
 			retrieval: RETRIEVAL_VERSION,
 		};
 	} else if ((state.retrieval ?? 1) !== RETRIEVAL_VERSION) {
-		// Read the way it's read now, every scan's readings, and the history
-		// their backgrounds come from, would change.
-		state.pending = state.live >= state.start ? [[state.start, state.live]] : [];
+		// From the first scan to the newest dealt with, a new range each time.
+		const { start: first, live } = state;
+		const read = (): [number, number][] => (live >= first ? [[first, live]] : []);
+		if ((state.retrieval ?? 1) < REFLECTANCE_VERSION) {
+			// Read the way it's read now, every scan's reflectances, and the
+			// history backgrounds come from, would change.
+			state.pending = read();
+			[state.stale] = read();
+			delete state.rework;
+		} else {
+			[state.rework] = read();
+		}
 		state.retrieval = RETRIEVAL_VERSION;
 	}
 	const gxps = await gxpPixels(env.DB);
 	// Before the capacity job has listed the GXPs there's nothing to read for.
 	if (gxps.length === 0) return summary(state, 0, 0);
 
-	const run = new Run(bucket, state, now, gxps);
+	const run = new Run(bucket, state, now, gxps, maxRecomputed);
 	await run.registerPixels();
 	await run.readLive(latest);
 	await run.flush();
 	await run.readBacklog(maxScans);
+	await run.rework();
 	await run.recompute();
 	await run.flush();
 	await writeJson(bucket, STATE_KEY, state);
@@ -167,6 +189,7 @@ function summary(state: HimawariState | null, read: number, recomputed: number):
 		recomputed,
 		live: state ? iso(state.live) : null,
 		backlog: state?.pending.length ? iso(state.pending[0][1]) : null,
+		rework: state?.rework ? iso(state.rework[1]) : null,
 	};
 }
 
@@ -216,6 +239,7 @@ class Run {
 	private readonly state: HimawariState;
 	private readonly now: Date;
 	private readonly started = Date.now();
+	private readonly maxRecomputed: number;
 	private readonly gxps: (GxpPixels & { indices: number[] })[] = [];
 	// Every pixel the GXPs have, once each, by where it is in the stored order.
 	private points: { lat: number; long: number; index: number }[] = [];
@@ -229,8 +253,9 @@ class Run {
 	private views: View[] | null = null;
 	private readonly scratch = new Float64Array((2 * POOLED_SCANS + 1) * BACKGROUND_DAYS);
 
-	constructor(bucket: R2Bucket, state: HimawariState, now: Date, gxps: GxpPixels[]) {
+	constructor(bucket: R2Bucket, state: HimawariState, now: Date, gxps: GxpPixels[], maxRecomputed: number) {
 		this.bucket = bucket;
+		this.maxRecomputed = maxRecomputed;
 		this.state = state;
 		this.now = now;
 		this.gxps = gxps.map((gxp) => ({ ...gxp, indices: [] }));
@@ -277,13 +302,39 @@ class Run {
 
 	// The backlog, newest first.
 	async readBacklog(maxScans: number): Promise<void> {
-		const { pending } = this.state;
+		const { state } = this;
+		const { pending } = state;
 		while (pending.length > 0 && this.read < maxScans && Date.now() - this.started < RUN_BUDGET_MS) {
 			const range = pending[0];
 			if ((await this.deal(range[1])) === "stop") break;
 			range[1] -= SCAN_MS;
 			if (range[1] < range[0]) pending.shift();
 		}
+		const { stale } = state;
+		if (stale && !pending.some(([from, to]) => from <= stale[1] && to >= stale[0])) delete state.stale;
+	}
+
+	// Works out again, newest first, the sunlight of scans already read, from
+	// the reflectances kept of them. Scans still to be read are worked out
+	// when they are.
+	async rework(): Promise<void> {
+		const { state } = this;
+		const range = state.rework;
+		if (!range) return;
+		while (range[1] >= range[0] && this.recomputed < this.maxRecomputed && Date.now() - this.started < RUN_BUDGET_MS) {
+			const scan = range[1];
+			if (isDaylight(scan) && dealtWith(state, scan)) {
+				const label = scan + LABEL_DELAY_MS;
+				const date = nzDate(new Date(label));
+				const row = (await this.day(date)).times.indexOf(label);
+				if (row !== -1) {
+					await this.workOut(date, row);
+					this.recomputed++;
+				}
+			}
+			range[1] -= SCAN_MS;
+		}
+		if (range[1] < range[0]) delete state.rework;
 	}
 
 	// Works out again, newest first, rows whose backgrounds have filled in
@@ -300,10 +351,10 @@ class Run {
 					short = true;
 					continue;
 				}
-				const days = this.backgroundDays(day.times[row] - LABEL_DELAY_MS).length;
+				const days = this.backgroundDays(day.times[row] - LABEL_DELAY_MS).current;
 				const due =
 					(day.history[row] < MIN_BACKGROUND_DAYS && days >= MIN_BACKGROUND_DAYS) || days >= BACKGROUND_DAYS;
-				if (due && this.recomputed < MAX_RECOMPUTED_PER_RUN) {
+				if (due && this.recomputed < this.maxRecomputed) {
 					await this.workOut(date, row);
 					this.recomputed++;
 				}
@@ -433,7 +484,7 @@ class Run {
 	private async workOut(date: string, row: number): Promise<void> {
 		const day = await this.day(date);
 		const scan = day.times[row] - LABEL_DELAY_MS;
-		const days = this.backgroundDays(scan);
+		const { days, current } = this.backgroundDays(scan);
 		const history: Int16Array[] = [];
 		for (const back of days) {
 			for (let offset = -POOLED_SCANS; offset <= POOLED_SCANS; offset++) {
@@ -486,22 +537,31 @@ class Run {
 			stored.dni[row] = weight === 0 ? null : Math.round(sums.dniWm2 / weight);
 			stored.dhi[row] = weight === 0 ? null : Math.round(sums.dhiWm2 / weight);
 		}
-		day.history[row] = days.length;
-		if (days.length < BACKGROUND_DAYS && !this.state.incomplete.includes(date)) this.state.incomplete.push(date);
+		day.history[row] = current;
+		if (current < BACKGROUND_DAYS && !this.state.incomplete.includes(date)) this.state.incomplete.push(date);
 		this.dirtyDays.add(date);
 	}
 
 	// The days (back from the scan, so negative is after it) whose scans
 	// count towards its background: the BACKGROUND_DAYS nearest it that have
-	// been dealt with, earlier ones first where they're as near.
-	private backgroundDays(scan: number): number[] {
+	// been dealt with, or are stale, earlier ones first where they're as near;
+	// and how many of them aren't stale, counting the scan's own day.
+	private backgroundDays(scan: number): { days: number[]; current: number } {
 		const days = [0];
+		let current = 1;
 		for (let back = 1; back < BACKGROUND_DAYS && days.length < BACKGROUND_DAYS; back++) {
 			for (const day of [back, -back]) {
-				if (days.length < BACKGROUND_DAYS && dealtWith(this.state, scan - day * DAY_MS)) days.push(day);
+				if (days.length === BACKGROUND_DAYS) break;
+				const then = scan - day * DAY_MS;
+				if (dealtWith(this.state, then)) {
+					days.push(day);
+					current++;
+				} else if (isStale(this.state, then)) {
+					days.push(day);
+				}
 			}
 		}
-		return days;
+		return { days, current };
 	}
 
 	private boxesFor(segment: Segment): { pixels: number[][]; views: View[] } {

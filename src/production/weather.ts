@@ -12,7 +12,7 @@ import {
 	type WeatherPoints,
 } from "./blend";
 import { BACKGROUND_DAYS, sunGeometry } from "../himawari/retrieval";
-import { dealtWith, type HimawariState, type IrradianceDay, irradianceKey, LABEL_DELAY_MS, readJson, STATE_KEY } from "../himawari/store";
+import { type HimawariState, type IrradianceDay, irradianceKey, LABEL_DELAY_MS, readJson, STATE_KEY } from "../himawari/store";
 
 const OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast";
 const OPEN_METEO_SATELLITE_URL = "https://satellite-api.open-meteo.com/v1/archive";
@@ -720,8 +720,12 @@ function satelliteDay(
 
 // An NZ day's satellite irradiance worked out from Himawari's scans, or null
 // if there's no reading of the day at any location. Like Open-Meteo's, a
-// location reads 0 at night once the scans then have been dealt with, and
-// null where there's no reading yet. `previous` is returned as it is if it was
+// location reads 0 at night once the job has got past then, and null where
+// there's no reading yet. A night's scans are never read, so that holds while
+// the backlog reads the rest of the day again (after REFLECTANCE_VERSION
+// changes); going by the backlog instead left nights without readings, and
+// the blend held dawn's first reading back across them (about 9 MW all night
+// for New Zealand). `previous` is returned as it is if it was
 // made from the same readings at the same pixels, so a day whose readings
 // haven't changed isn't estimated again. With `complete`, only a day whose
 // every reading was worked out on a full fortnight's background will do.
@@ -739,8 +743,8 @@ export async function himawariSatellite(
 	if (!day || !state) return null;
 	if (complete && day.history.some((days) => days < BACKGROUND_DAYS)) return null;
 	const times = daySteps(date);
-	const dealt = times.map((time) => dealtWith(state, time - LABEL_DELAY_MS));
-	const version = `${day.revision} ${dealt.filter(Boolean).length}`;
+	const scanned = times.map((time) => time - LABEL_DELAY_MS <= state.live);
+	const version = `${day.revision} ${scanned.filter(Boolean).length}`;
 	if (previous?.himawari === version && takenAt(previous.pixels, locations, himawariPixels)) return previous;
 
 	const rows = times.map((time) => day.times.indexOf(time));
@@ -749,7 +753,7 @@ export async function himawariSatellite(
 		locations.map((location) => {
 			const stored = day.gxps[location.id]?.pixels === himawariPixels(location) ? day.gxps[location.id] : null;
 			const night = times.map(
-				(time, i) => dealt[i] && sunGeometry(time, location.forecast.lat, location.forecast.long).cosZenith <= 0,
+				(time, i) => scanned[i] && sunGeometry(time, location.forecast.lat, location.forecast.long).cosZenith <= 0,
 			);
 			const series = (values: (number | null)[] | undefined) =>
 				times.map((_, i) => {

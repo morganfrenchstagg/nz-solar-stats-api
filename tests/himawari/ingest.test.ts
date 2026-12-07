@@ -18,6 +18,7 @@ import {
 	pixelKey,
 	readJson,
 	REFLECTANCE_SCALE,
+	REFLECTANCE_VERSION,
 	RETRIEVAL_VERSION,
 	type SlotHistory,
 	STATE_KEY,
@@ -153,6 +154,7 @@ describe("readHimawariScans", () => {
 			recomputed: 0,
 			live: "2026-12-02T00:10:00.000Z",
 			backlog: null,
+			rework: null,
 		});
 		expect(scansFetched(fetch)).toEqual(["0010", "0000", "2350", "2340", "2330", "2320", "2310", "2300"]);
 		const day = await dayOf();
@@ -290,6 +292,58 @@ describe("readHimawariScans", () => {
 		expect(await run(SCAN + 20 * MINUTE, { maxScans: 1000 })).toMatchObject({ read: 4, backlog: null });
 		expect(scansFetched(fetch)).toEqual(["0000", "2350", "2340", "2330"]);
 		expect(await state()).toMatchObject({ live: SCAN, pending: [], retrieval: RETRIEVAL_VERSION });
+		expect((await state())!.stale).toBeUndefined();
+	});
+
+	it("keeps up readings while it reads every scan again, from what it kept of them before", async () => {
+		await seedHistory();
+		await writeJson(env.DATASET, STATE_KEY, { ...(await state())!, retrieval: REFLECTANCE_VERSION - 1 });
+		mockBucket();
+		// Just the newest scan, before any of the days before have been read again.
+		await run(SCAN + 20 * MINUTE, { maxScans: 1 });
+
+		const day = await dayOf();
+		const row = day.times.indexOf(SCAN + LABEL_DELAY_MS);
+		expect(day.gxps.ISL.ghi[row]).toBe(expectedGhi(CLEAR));
+		// To be worked out again once enough of them have been.
+		expect(day.history[row]).toBe(1);
+		expect(await state()).toMatchObject({
+			stale: [SCAN - 20 * DAY, SCAN - SCAN_MS],
+			pending: [[SCAN - 20 * DAY, SCAN - SCAN_MS]],
+			incomplete: ["2026-12-02"],
+		});
+	});
+
+	it("works the sunlight out again from what it kept, reading nothing again, when only that changes", async () => {
+		await seedHistory();
+		const fetch = mockBucket();
+		await run(SCAN + 20 * MINUTE);
+		// As worked out before.
+		const before = await dayOf();
+		const row = before.times.indexOf(SCAN + LABEL_DELAY_MS);
+		before.gxps.ISL.ghi[row] = 1;
+		await writeJson(env.DATASET, irradianceKey("2026-12-02"), before);
+		await writeJson(env.DATASET, STATE_KEY, { ...(await state())!, retrieval: REFLECTANCE_VERSION });
+		fetch.mockClear();
+
+		expect(await run(SCAN + 20 * MINUTE)).toMatchObject({ read: 0, recomputed: 1, rework: null });
+		expect(scansFetched(fetch)).toEqual([]);
+		expect((await dayOf()).gxps.ISL.ghi[row]).toBe(expectedGhi(CLEAR));
+		expect(await state()).toMatchObject({ pending: [], retrieval: RETRIEVAL_VERSION });
+		expect((await state())!.rework).toBeUndefined();
+	});
+
+	it("works the newest scans out again first, a run's worth at a time", async () => {
+		await seedHistory();
+		const seeded = (await state())!;
+		await writeJson(env.DATASET, STATE_KEY, { ...seeded, live: SCAN - 3 * SCAN_MS });
+		mockBucket();
+		await run(SCAN + 20 * MINUTE, { maxScans: 1000 });
+		await writeJson(env.DATASET, STATE_KEY, { ...(await state())!, retrieval: REFLECTANCE_VERSION });
+
+		const reworked = await readHimawariScans(env, new Date(SCAN + 20 * MINUTE), { maxRecomputed: 2 });
+		expect(reworked).toMatchObject({ recomputed: 2, rework: "2026-12-01T23:40:00.000Z" });
+		expect(await run(SCAN + 20 * MINUTE)).toMatchObject({ recomputed: 1, rework: null });
 	});
 
 	it("works out early readings again once their backgrounds fill in", async () => {
@@ -364,6 +418,25 @@ describe("himawariSatellite", () => {
 		// Not scanned yet.
 		expect(at("2026-12-02T00:20:00Z")).toBeNull();
 		expect(day.pixels.ISL).toBe(himawariPixels(ISLINGTON));
+	});
+
+	it("reads 0 at night while the backlog reads the day again", async () => {
+		await seedHistory();
+		const seeded = (await state())!;
+		await writeJson(env.DATASET, STATE_KEY, { ...seeded, live: Date.parse("2026-12-01T11:00:00Z") - SCAN_MS });
+		mockBucket();
+		const now = new Date(SCAN + 20 * MINUTE);
+		await run(now.getTime(), { maxScans: 1000 });
+		// As when RETRIEVAL_VERSION changes: every scan so far is to be read again.
+		const read = (await state())!;
+		await writeJson(env.DATASET, STATE_KEY, { ...read, pending: [[read.start, read.live]] });
+
+		const day = (await himawariSatellite(env.DATASET, [ISLINGTON], "2026-12-02", now))!;
+		const at = (iso: string) => day.locations.ISL.ghiWm2[day.times.indexOf(Date.parse(iso))];
+		expect(at("2026-12-01T12:00:00Z")).toBe(0);
+		expect(at("2026-12-02T00:10:00Z")).toBe(expectedGhi(CLEAR));
+		// Tonight hasn't been scanned yet.
+		expect(at("2026-12-02T10:00:00Z")).toBeNull();
 	});
 
 	it("gives back the day it's given while the readings of it haven't changed", async () => {

@@ -22,18 +22,35 @@ export interface HimawariState {
 	incomplete: string[];
 	// How scans have been read (RETRIEVAL_VERSION); 1 if missing.
 	retrieval?: number;
+	// Scans, as [oldest, newest], read before what's kept of them last changed
+	// (REFLECTANCE_VERSION), while they're read again: until each is, what was
+	// kept of it still counts towards backgrounds, so readings carry on.
+	stale?: [number, number];
+	// Scans, as [oldest, newest], whose sunlight is still to be worked out
+	// again from what's kept of them, newest first, after only that changed.
+	rework?: [number, number];
 }
 
 // How scans are read: 1 read each pixel's box straight down, 2 where the
 // cloud shading it would be seen (see parallax.ts), 3 with cloud lit from
-// behind read less dark (the scattering factor in retrieval.ts). Changing it
-// reads every scan again.
+// behind read less dark (the scattering factor in retrieval.ts).
 export const RETRIEVAL_VERSION = 3;
+// The last RETRIEVAL_VERSION to change what's kept of each scan: its pixels'
+// reflectances. From before it, changing RETRIEVAL_VERSION reads every scan
+// again; from since, the sunlight is worked out again from what's kept, and
+// nothing is read again.
+export const REFLECTANCE_VERSION = 2;
 export const STATE_KEY = "himawari/state.json";
 
 // Whether a scan has been dealt with.
 export function dealtWith(state: HimawariState, scan: number): boolean {
 	return scan >= state.start && scan <= state.live && !state.pending.some(([from, to]) => scan >= from && scan <= to);
+}
+
+// Whether what's kept of a scan is from before REFLECTANCE_VERSION, if it's
+// still to be read again.
+export function isStale(state: HimawariState, scan: number): boolean {
+	return state.stale !== undefined && scan >= state.stale[0] && scan <= state.stale[1] && !dealtWith(state, scan);
 }
 
 // Every pixel the job has read, in the order their reflectances are stored.
@@ -96,7 +113,7 @@ export interface IrradianceDay {
 	// When New Zealand was scanned.
 	observed: number[];
 	// How many days' background each row was worked out on (see
-	// BACKGROUND_DAYS).
+	// BACKGROUND_DAYS), not counting stale ones.
 	history: number[];
 	gxps: Record<string, GxpReadings>;
 }
