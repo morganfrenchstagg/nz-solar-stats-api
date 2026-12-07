@@ -81,7 +81,7 @@ import {
 	TABLES,
 } from "../src/himawari/retrieval.ts";
 import { LABEL_DELAY_MS, REFLECTANCE_SCALE, SCAN_MS } from "../src/himawari/store.ts";
-import { blendIrradiance, skyFactors, smoothReadings, STEP_MS } from "../src/production/blend.ts";
+import { blendIrradiance, resample, skyFactors, smoothReadings, STEP_MS } from "../src/production/blend.ts";
 import { arrayOutputMw, beamShare, FARM, ROOFTOP } from "../src/production/estimate.ts";
 import { type Facing, planeOfArrayWm2, type Sky, sunAt } from "../src/production/solar.ts";
 import { averageMw, DISPATCH_URL, type DispatchDay, parseDispatch } from "./dispatch.ts";
@@ -420,7 +420,15 @@ function asProduction(site: Site, readings: Sky[]): Sky[] {
 		const factors = skyFactors(times, component("ghiWm2"), site.lat, site.long);
 		for (const key of ["ghiWm2", "dniWm2", "dhiWm2"] as const) {
 			const corrected = component(key).map((value, i) => (value === null ? null : value * factors[i]));
-			const { irradianceWm2 } = blendIrradiance(times, smoothReadings(times, corrected), times, times.map(() => 0), corrected);
+			const smoothed = smoothReadings(times, corrected);
+			// With no forecast, the readings joined by straight lines stand in for
+			// it, so long gaps are joined as short ones are.
+			const known = times.flatMap((time, i) => (smoothed[i] === null ? [] : [[time, smoothed[i]!] as const]));
+			const joined =
+				known.length < 2
+					? times.map(() => known[0]?.[1] ?? 0)
+					: resample(known.map(([time]) => time), known.map(([, value]) => value), times);
+			const { irradianceWm2 } = blendIrradiance(times, smoothed, times, joined, corrected);
 			day.forEach((k, i) => {
 				out[k][key] = dark[i] ? 0 : irradianceWm2[i];
 			});

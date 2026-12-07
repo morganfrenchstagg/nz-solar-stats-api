@@ -221,6 +221,30 @@ describe("blendIrradiance", () => {
 		expect(at(240)).toBe(400);
 	});
 
+	it("joins readings up to an hour apart by a straight line", () => {
+		const satellite = satelliteTimes.map((time) => (time <= 60 * MINUTE ? 400 : time >= 120 * MINUTE ? 200 : null));
+		const { irradianceWm2 } = blendIrradiance(satelliteTimes, satellite, forecastTimes, flatForecast);
+		expect(irradianceWm2[90 / 15]).toBe(300);
+	});
+
+	it("fills hours without readings from the forecast, not a straight line between them", () => {
+		// Night, then readings at dawn, then none until nightfall, which reads 0.
+		const day = forecastTimes.map((time) => (time >= 60 * MINUTE && time < 420 * MINUTE ? 800 : 0));
+		const satellite = satelliteTimes.map((time) =>
+			time < 60 * MINUTE || time >= 430 * MINUTE ? 0 : time <= 90 * MINUTE ? 100 : null,
+		);
+		const { irradianceWm2 } = blendIrradiance(satelliteTimes, satellite, forecastTimes, day);
+		const at = (minutes: number) => irradianceWm2[minutes / 15];
+
+		expect(at(90)).toBe(100);
+		// The dawn reading's cloudiness fading, and counting less towards nightfall,
+		// whose reading in the dark says nothing about the sky.
+		const share = (240 - 90) / (430 - 90);
+		expect(at(240)).toBeCloseTo(800 * (1 + (100 / 800 - 1) * Math.exp(-(150 * MINUTE) / BRIDGE_MS) * (1 - share)), 6);
+		expect(at(240)).toBeGreaterThan(600);
+		expect(at(435)).toBe(0);
+	});
+
 	it("doesn't scale the forecast by a reading taken in the dark", () => {
 		const darkForecast = forecastTimes.map((time) => (time <= 60 * MINUTE ? 10 : 800));
 		const satellite = satelliteTimes.map((time) => (time <= 60 * MINUTE ? 0 : null));

@@ -244,12 +244,22 @@ export function smoothReadings(times: number[], readings: (number | null)[]): (n
 	});
 }
 
+// Readings this far apart or less are joined by a straight line: a scan or
+// two JMA skipped, or the dim minutes at dawn and dusk before a pixel has a
+// reading. Further apart, the forecast fills in, from how the readings
+// either side compared with it, each fading as after the latest reading
+// (BRIDGE_MS) and counting less the further it is. A straight line from
+// dawn's readings to nightfall made a sunny day read 190 MW at its peak
+// rather than about 650 for New Zealand, on a day Himawari's scans were being
+// read again.
+export const MAX_JOINED_GAP_MS = 60 * 60 * 1000;
+
 // Irradiance at each forecast instant: the satellite's from its first
-// reading to its latest (bridging any gaps), and the forecast either side,
-// carrying on from how the reading at that end as read (`asRead`, if the
-// readings are smoothed) compared with it. Before the first reading it's the
-// forecast rather than that reading held back, which, on a day whose night
-// had no readings, put dawn's light on the whole night.
+// reading to its latest (bridging gaps; see MAX_JOINED_GAP_MS), and the
+// forecast either side, carrying on from how the reading at that end as read
+// (`asRead`, if the readings are smoothed) compared with it. Before the first
+// reading it's the forecast rather than that reading held back, which, on a
+// day whose night had no readings, put dawn's light on the whole night.
 export function blendIrradiance(
 	satelliteTimes: number[],
 	satellite: (number | null)[],
@@ -273,13 +283,21 @@ export function blendIrradiance(
 	const last = observed[observed.length - 1][0];
 	const firstRatio = ratioAt(observed[0]);
 	const lastRatio = ratioAt(observed[observed.length - 1]);
-	const bridged = (forecastWm2: number, ratio: number, awayMs: number) =>
-		forecastWm2 * (1 + (ratio - 1) * Math.exp(-awayMs / BRIDGE_MS));
+	const fade = (ratio: number, awayMs: number) => (ratio - 1) * Math.exp(-awayMs / BRIDGE_MS);
+	let next = 0; // the first reading at or after the instant
 	return {
 		irradianceWm2: forecastTimes.map((time, i) => {
-			if (time < first) return bridged(forecast[i], firstRatio, first - time);
-			if (time <= last) return interpolate(observed, time);
-			return bridged(forecast[i], lastRatio, time - last);
+			if (time < first) return forecast[i] * (1 + fade(firstRatio, first - time));
+			if (time > last) return forecast[i] * (1 + fade(lastRatio, time - last));
+			while (observed[next][0] < time) next++;
+			const [after, afterWm2] = observed[next];
+			if (after === time) return afterWm2;
+			const [before, beforeWm2] = observed[next - 1];
+			const share = (time - before) / (after - before);
+			if (after - before <= MAX_JOINED_GAP_MS) return beforeWm2 + share * (afterWm2 - beforeWm2);
+			const fromBefore = fade(ratioAt(observed[next - 1]), time - before) * (1 - share);
+			const fromAfter = fade(ratioAt(observed[next]), after - time) * share;
+			return forecast[i] * (1 + fromBefore + fromAfter);
 		}),
 		observedUntil: last,
 	};
