@@ -2,7 +2,15 @@ import { describe, expect, it } from "vitest";
 import { bunzip2 } from "../../src/himawari/bzip2";
 import { albedo, latLong, lineColumn, observedAt, parseSegment, pixelsInBox } from "../../src/himawari/hsd";
 import { CLEAR_SEGMENT_BZ2, fromBase64, SOUTH_CLOUD_SEGMENT_BZ2 } from "./fixtures";
-import { buildSegment, countFor, SEGMENT_COLUMNS, SEGMENT_FIRST_COLUMN, SEGMENT_FIRST_LINE, SEGMENT_LINES, SOUTH_CLOUD_FROM_ROW } from "./segment";
+import {
+	buildSegment,
+	countFor,
+	SEGMENT_COLUMNS,
+	SEGMENT_FIRST_COLUMN,
+	SEGMENT_FIRST_LINE,
+	SEGMENT_LINES,
+	SOUTH_CLOUD_FROM_ROW,
+} from "./segment";
 
 const SCANNED_AT = Date.parse("2026-12-02T00:08:00Z");
 const segment = parseSegment(buildSegment(countFor(0.08), SCANNED_AT));

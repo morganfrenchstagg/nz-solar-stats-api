@@ -199,3 +199,5 @@ npm test
 ```
 
 `npm test` checks the Worker builds (`wrangler deploy --dry-run`), then runs the Vitest suite in `tests/` inside workerd, with D1 migrated from `migrations/` and R2 simulated. `npm run dev` applies the migrations to a local D1 and starts `wrangler dev`; see [Backtesting](#backtesting) for running the cron jobs locally. `npm run deploy` applies new migrations to the remote D1 before deploying. After changing `wrangler.jsonc`, `npm run cf-typegen` regenerates `worker-configuration.d.ts`.
+
+`npm run lint` runs [oxlint](https://oxc.rs/docs/guide/usage/linter) (`.oxlintrc.json`) and `npm run format` runs [oxfmt](https://oxc.rs/docs/guide/usage/formatter) (`.oxfmtrc.json`: tabs, 120 columns); `npm run format:check` only reports. The formatter leaves generated files alone: `worker-configuration.d.ts`, `gxpLocations.json` (one GXP a line, as `npm run gxp-locations` writes it) and the fitted `retrievalTables.json`.

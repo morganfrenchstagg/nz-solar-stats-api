@@ -20,10 +20,7 @@ export interface CapacityJobResult {
 
 // Rebuilds the installed solar capacity history for every GXP, separating out
 // the dispatched solar farms that EMI's distributed generation figures include.
-export async function runCapacityJob(
-	env: Env,
-	now = new Date(),
-): Promise<CapacityJobResult> {
+export async function runCapacityJob(env: Env, now = new Date()): Promise<CapacityJobResult> {
 	const [emiRows, substations, farms] = await Promise.all([
 		fetchEmiSolarCapacity(now),
 		fetchSubstations(),
@@ -36,10 +33,7 @@ export async function runCapacityJob(
 		);
 	}
 
-	const latestMonthEnd = emiRows.reduce(
-		(latest, row) => (row.monthEnd > latest ? row.monthEnd : latest),
-		"",
-	);
+	const latestMonthEnd = emiRows.reduce((latest, row) => (row.monthEnd > latest ? row.monthEnd : latest), "");
 	// Retired NSPs from years ago are expected; a current one means a missing GXP.
 	const siteIds = new Set(substations.map((substation) => substation.siteId));
 	const unknownNsps = emiRows
@@ -87,9 +81,7 @@ export async function runCapacityJob(
 
 	const db = env.DB;
 	const recordRun = db
-		.prepare(
-			"INSERT INTO capacity_job_runs (ran_at, latest_month_end, fingerprint, changed) VALUES (?, ?, ?, ?)",
-		)
+		.prepare("INSERT INTO capacity_job_runs (ran_at, latest_month_end, fingerprint, changed) VALUES (?, ?, ?, ?)")
 		.bind(now.toISOString(), latestMonthEnd, fingerprint, changed ? 1 : 0);
 	if (changed) {
 		// A batch is one transaction, so readers never see a half-written history.
@@ -104,12 +96,7 @@ export async function runCapacityJob(
 				capacityRows,
 			),
 			db.prepare("DELETE FROM dispatched_solar_steps"),
-			...insertRows(
-				db,
-				"dispatched_solar_steps",
-				["node", "name", "nsp", "month_end", "mw"],
-				stepRows,
-			),
+			...insertRows(db, "dispatched_solar_steps", ["node", "name", "nsp", "month_end", "mw"], stepRows),
 			recordRun,
 		]);
 	} else {
@@ -139,12 +126,7 @@ function sumMw(steps: CapacityStep[]): number {
 
 // Rows go in as one JSON parameter per chunk, expanded by SQLite, which gets
 // around D1's limit of 100 bound parameters per statement.
-function insertRows(
-	db: D1Database,
-	table: string,
-	columns: string[],
-	rows: unknown[][],
-): D1PreparedStatement[] {
+function insertRows(db: D1Database, table: string, columns: string[], rows: unknown[][]): D1PreparedStatement[] {
 	const values = columns.map((_, index) => `value ->> ${index}`).join(", ");
 	const sql = `INSERT INTO ${table} (${columns.join(", ")}) SELECT ${values} FROM json_each(?)`;
 	const statements: D1PreparedStatement[] = [];
@@ -157,7 +139,5 @@ function insertRows(
 
 async function sha256(text: string): Promise<string> {
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-	return [...new Uint8Array(digest)]
-		.map((byte) => byte.toString(16).padStart(2, "0"))
-		.join("");
+	return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

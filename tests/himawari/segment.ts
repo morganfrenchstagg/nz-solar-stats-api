@@ -79,7 +79,11 @@ export function buildSegment(count: number | ((row: number, column: number) => n
 	}
 	const view = new DataView(bytes.buffer);
 	for (let i = 0; i < SEGMENT_COLUMNS * SEGMENT_LINES; i++) {
-		view.setUint16(header + 2 * i, typeof count === "number" ? count : count(Math.floor(i / SEGMENT_COLUMNS), i % SEGMENT_COLUMNS), true);
+		view.setUint16(
+			header + 2 * i,
+			typeof count === "number" ? count : count(Math.floor(i / SEGMENT_COLUMNS), i % SEGMENT_COLUMNS),
+			true,
+		);
 	}
 	return bytes;
 }

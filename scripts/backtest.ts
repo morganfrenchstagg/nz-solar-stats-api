@@ -121,7 +121,9 @@ if (
 	);
 	process.exit(1);
 }
-console.log(`Weather: ${weatherSource === "satellite" ? "satellite readings (as the API uses them)" : "forecast only"}`);
+console.log(
+	`Weather: ${weatherSource === "satellite" ? "satellite readings (as the API uses them)" : "forecast only"}`,
+);
 console.log(
 	`Capacity: ${capacityMethod === "growth" ? "latest month-end snapshot plus recent growth (as the API does)" : "latest month-end snapshot"}`,
 );
@@ -141,10 +143,7 @@ for (const file of files) {
 		const retailers = injections.get(cells[at("POC")]) ?? new Map<string, Days>();
 		const days = retailers.get(cells[at("Participant_Code")]) ?? new Map<string, number[]>();
 		const existing = days.get(cells[at("Trading_Date")]);
-		days.set(
-			cells[at("Trading_Date")],
-			existing ? existing.map((kwh, i) => kwh + (periods[i] ?? 0)) : periods,
-		);
+		days.set(cells[at("Trading_Date")], existing ? existing.map((kwh, i) => kwh + (periods[i] ?? 0)) : periods);
 		retailers.set(cells[at("Participant_Code")], days);
 		injections.set(cells[at("POC")], retailers);
 	}
@@ -170,7 +169,14 @@ if (target === "all") {
 			[
 				"start_utc,trading_date,trading_period,capacity_mw,observed_kwh,model_kwh",
 				...result.halfHours.map((h) =>
-					[new Date(h.start).toISOString(), h.tradingDate, h.period, h.capacityMw, h.observedKwh.toFixed(3), h.modelKwh.toFixed(3)].join(","),
+					[
+						new Date(h.start).toISOString(),
+						h.tradingDate,
+						h.period,
+						h.capacityMw,
+						h.observedKwh.toFixed(3),
+						h.modelKwh.toFixed(3),
+					].join(","),
 				),
 			].join("\n") + "\n",
 		);
@@ -185,7 +191,10 @@ async function backtestAll() {
 		units: { node: string; fuelCode: string }[];
 	}[];
 	const farmGxps = new Set(
-		generators.flatMap((generator) => generator.units).filter((unit) => unit.fuelCode === "SOL").map((unit) => unit.node.slice(0, 3)),
+		generators
+			.flatMap((generator) => generator.units)
+			.filter((unit) => unit.fuelCode === "SOL")
+			.map((unit) => unit.node.slice(0, 3)),
 	);
 	const solarMwh = new Map<string, number>();
 	for (const [poc, retailers] of injections) {
@@ -212,7 +221,9 @@ async function backtestAll() {
 		}
 	}
 
-	console.log(`\n\nGXP  name                 MW   kW/ICP  exported  modelled  share  ±day  daily r  hh r  peak obs/mod`);
+	console.log(
+		`\n\nGXP  name                 MW   kW/ICP  exported  modelled  share  ±day  daily r  hh r  peak obs/mod`,
+	);
 	for (const r of results.sort((a, b) => a.share - b.share)) {
 		console.log(
 			`${r.target}  ${r.name.slice(0, 18).padEnd(18)} ${r.capacityMw.toFixed(1).padStart(6)}  ${(r.kwPerIcp ?? 0).toFixed(1).padStart(6)}  ${r.observedMwh.toFixed(0).padStart(8)}  ${r.modelMwh.toFixed(0).padStart(8)}  ${r.share.toFixed(2).padStart(5)}  ${r.dailyShareSpread.toFixed(2)}  ${r.dailyR.toFixed(2).padStart(7)}  ${r.halfHourR.toFixed(2)}  ${r.peaks.observed}/${r.peaks.model}`,
@@ -223,10 +234,21 @@ async function backtestAll() {
 	const quantile = (q: number) => shares[Math.round(q * (shares.length - 1))];
 	const exported = results.reduce((sum, r) => sum + r.observedMwh, 0);
 	const modelled = results.reduce((sum, r) => sum + r.modelMwh, 0);
-	console.log(`\n${results.length} GXPs: ${exported.toFixed(0)} MWh exported of ${modelled.toFixed(0)} MWh modelled, a share of ${(exported / modelled).toFixed(2)}`);
-	console.log(`  Share by GXP: median ${quantile(0.5).toFixed(2)}, middle half ${quantile(0.25).toFixed(2)}–${quantile(0.75).toFixed(2)}, range ${shares[0].toFixed(2)}–${shares[shares.length - 1].toFixed(2)}`);
-	console.log(`  Median correlation: daily r ${median(results.map((r) => r.dailyR)).toFixed(2)}, half-hour r ${median(results.map((r) => r.halfHourR)).toFixed(2)}`);
-	console.log(`  Share vs average system size: r = ${correlation(results.map((r) => r.kwPerIcp ?? 0), results.map((r) => r.share)).toFixed(2)}`);
+	console.log(
+		`\n${results.length} GXPs: ${exported.toFixed(0)} MWh exported of ${modelled.toFixed(0)} MWh modelled, a share of ${(exported / modelled).toFixed(2)}`,
+	);
+	console.log(
+		`  Share by GXP: median ${quantile(0.5).toFixed(2)}, middle half ${quantile(0.25).toFixed(2)}–${quantile(0.75).toFixed(2)}, range ${shares[0].toFixed(2)}–${shares[shares.length - 1].toFixed(2)}`,
+	);
+	console.log(
+		`  Median correlation: daily r ${median(results.map((r) => r.dailyR)).toFixed(2)}, half-hour r ${median(results.map((r) => r.halfHourR)).toFixed(2)}`,
+	);
+	console.log(
+		`  Share vs average system size: r = ${correlation(
+			results.map((r) => r.kwPerIcp ?? 0),
+			results.map((r) => r.share),
+		).toFixed(2)}`,
+	);
 	console.log(`  Skipped ${skipped.length}: ${skipped.join(", ")}`);
 
 	if (outPath) {
@@ -235,7 +257,20 @@ async function backtestAll() {
 			[
 				"gxp,name,capacity_mw,kw_per_icp,exported_mwh,modelled_mwh,share,daily_share_spread,daily_r,half_hour_r,observed_peak,modelled_peak",
 				...results.map((r) =>
-					[r.target, `"${r.name}"`, r.capacityMw, (r.kwPerIcp ?? 0).toFixed(2), r.observedMwh.toFixed(2), r.modelMwh.toFixed(2), r.share.toFixed(4), r.dailyShareSpread.toFixed(4), r.dailyR.toFixed(4), r.halfHourR.toFixed(4), r.peaks.observed, r.peaks.model].join(","),
+					[
+						r.target,
+						`"${r.name}"`,
+						r.capacityMw,
+						(r.kwPerIcp ?? 0).toFixed(2),
+						r.observedMwh.toFixed(2),
+						r.modelMwh.toFixed(2),
+						r.share.toFixed(4),
+						r.dailyShareSpread.toFixed(4),
+						r.dailyR.toFixed(4),
+						r.halfHourR.toFixed(4),
+						r.peaks.observed,
+						r.peaks.model,
+					].join(","),
 				),
 			].join("\n") + "\n",
 		);
@@ -286,7 +321,9 @@ async function backtest(target: string, verbose: boolean): Promise<Result> {
 			capacityMethod === "snapshot"
 				? capacities.find((month) => month.monthEnd === estimate.monthEnd)!.distributedMw
 				: estimate.capacityMw;
-		const stepsMw = capacities.filter((month) => month.monthEnd <= date).reduce((total, month) => total + month.stepMw, 0);
+		const stepsMw = capacities
+			.filter((month) => month.monthEnd <= date)
+			.reduce((total, month) => total + month.stepMw, 0);
 		const farmMw = Math.min(stepsMw, totalMw);
 		return { rooftopMw: totalMw - farmMw, farmMw };
 	};
@@ -363,7 +400,9 @@ async function backtestFarms() {
 	}[];
 	const results: Result[] = [];
 	for (const farm of FARMS) {
-		const generator = generators.find((g) => g.units.some((unit) => unit.name === farm.unit && unit.fuelCode === "SOL"));
+		const generator = generators.find((g) =>
+			g.units.some((unit) => unit.name === farm.unit && unit.fuelCode === "SOL"),
+		);
 		const days = injections.get(farm.poc)?.get(farm.retailer);
 		if (!generator || !days) {
 			console.log(`Skipped ${farm.unit}: ${generator ? "no series in the files" : "not in the generators list"}`);
@@ -394,10 +433,13 @@ async function backtestFarms() {
 	// shows the weather's errors rather than any farm's size or layout.
 	console.log("\n  All farms by sky   farm-days  ratio vs own  daily miss  half-hour miss");
 	for (const { name } of SKIES) {
-		const skies = results.flatMap((r) => r.skies.filter((sky) => sky.name === name).map((sky) => ({ sky, share: r.share })));
+		const skies = results.flatMap((r) =>
+			r.skies.filter((sky) => sky.name === name).map((sky) => ({ sky, share: r.share })),
+		);
 		if (skies.length === 0) continue;
 		const observed = skies.reduce((sum, { sky }) => sum + sky.observedMwh, 0);
-		const weighted = (pick: (sky: Sky) => number) => skies.reduce((sum, { sky }) => sum + pick(sky) * sky.observedMwh, 0) / observed;
+		const weighted = (pick: (sky: Sky) => number) =>
+			skies.reduce((sum, { sky }) => sum + pick(sky) * sky.observedMwh, 0) / observed;
 		const relative = skies.reduce((sum, { sky, share }) => sum + (sky.share / share) * sky.observedMwh, 0) / observed;
 		console.log(
 			`    ${name.padEnd(14)} ${String(skies.reduce((sum, { sky }) => sum + sky.days, 0)).padStart(11)}  ${relative.toFixed(2).padStart(12)}  ${(weighted((sky) => sky.dailyError) * 100).toFixed(0).padStart(9)}%  ${(weighted((sky) => sky.halfHourError) * 100).toFixed(0).padStart(13)}%`,
@@ -425,7 +467,10 @@ function bySky(halfHours: HalfHour[], clearness: Map<string, number>, overallSha
 			share: observed / sum(days.map((day) => day.model)),
 			dailyError: sum(days.map((day) => Math.abs(day.observed - day.model * overallShare))) / observed,
 			halfHourError: sum(daylight.map((h) => Math.abs(h.observedKwh - h.modelKwh * overallShare))) / observed,
-			halfHourR: correlation(daylight.map((h) => h.observedKwh), daylight.map((h) => h.modelKwh)),
+			halfHourR: correlation(
+				daylight.map((h) => h.observedKwh),
+				daylight.map((h) => h.modelKwh),
+			),
 		};
 	}).filter((sky) => sky.days > 0);
 }
@@ -444,18 +489,27 @@ function measure(halfHours: HalfHour[]) {
 	// The average day, by NZ clock time.
 	const byClock = new Map<string, { observed: number; model: number }>();
 	for (const h of halfHours) {
-		const clock = new Intl.DateTimeFormat("en-NZ", { timeZone: "Pacific/Auckland", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(h.start);
+		const clock = new Intl.DateTimeFormat("en-NZ", {
+			timeZone: "Pacific/Auckland",
+			hour: "2-digit",
+			minute: "2-digit",
+			hourCycle: "h23",
+		}).format(h.start);
 		const slot = byClock.get(clock) ?? { observed: 0, model: 0 };
 		slot.observed += h.observedKwh;
 		slot.model += h.modelKwh;
 		byClock.set(clock, slot);
 	}
 	const clocks = [...byClock.entries()].sort(([a], [b]) => a.localeCompare(b));
-	const peak = (key: "observed" | "model") => clocks.reduce((best, slot) => (slot[1][key] > best[1][key] ? slot : best))[0];
+	const peak = (key: "observed" | "model") =>
+		clocks.reduce((best, slot) => (slot[1][key] > best[1][key] ? slot : best))[0];
 	const centre = (key: "observed" | "model") => {
 		// Weighted by energy, at the middle of each half-hour.
-		const minutes = clocks.reduce((sum, [clock, slot]) => sum + (Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3)) + 15) * slot[key], 0) /
-			clocks.reduce((sum, [, slot]) => sum + slot[key], 0);
+		const minutes =
+			clocks.reduce(
+				(sum, [clock, slot]) => sum + (Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3)) + 15) * slot[key],
+				0,
+			) / clocks.reduce((sum, [, slot]) => sum + slot[key], 0);
 		return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(Math.round(minutes % 60)).padStart(2, "0")}`;
 	};
 
@@ -464,13 +518,21 @@ function measure(halfHours: HalfHour[]) {
 		modelMwh: model / 1000,
 		share,
 		dailyShareSpread: stdDev(days.map((day) => day.observed / day.model)),
-		dailyR: correlation(days.map((d) => d.observed), days.map((d) => d.model)),
-		halfHourR: correlation(daylight.map((h) => h.observedKwh), daylight.map((h) => h.modelKwh)),
+		dailyR: correlation(
+			days.map((d) => d.observed),
+			days.map((d) => d.model),
+		),
+		halfHourR: correlation(
+			daylight.map((h) => h.observedKwh),
+			daylight.map((h) => h.modelKwh),
+		),
 		// How far off the shape is once the model is scaled to the observed total.
 		shapeError: sum(daylight.map((h) => Math.abs(h.observedKwh - h.modelKwh * share))) / observed,
 		peaks: { observed: peak("observed"), model: peak("model") },
 		centres: { observed: centre("observed"), model: centre("model") },
-		profile: clocks.map(([clock, slot]) => [clock, slot.observed / observed, slot.model / model] as [string, number, number]),
+		profile: clocks.map(
+			([clock, slot]) => [clock, slot.observed / observed, slot.model / model] as [string, number, number],
+		),
 	};
 }
 
@@ -479,14 +541,26 @@ function printResult(r: Result) {
 	const dates = [...days].sort();
 	console.log(`\n${r.target}: ${days.size} days, ${dates[0]} to ${dates[dates.length - 1]}`);
 	const capacities = r.halfHours.map((h) => h.capacityMw);
-	console.log(`  Capacity             ${capacities[0].toFixed(3)} → ${capacities[capacities.length - 1].toFixed(3)} MW${r.kwPerIcp === null ? "" : ` (${r.kwPerIcp.toFixed(1)} kW per ICP)`}`);
-	console.log(`  Observed exports     ${r.observedMwh.toFixed(1)} MWh (${(r.observedMwh / days.size).toFixed(2)} MWh a day)`);
+	console.log(
+		`  Capacity             ${capacities[0].toFixed(3)} → ${capacities[capacities.length - 1].toFixed(3)} MW${r.kwPerIcp === null ? "" : ` (${r.kwPerIcp.toFixed(1)} kW per ICP)`}`,
+	);
+	console.log(
+		`  Observed exports     ${r.observedMwh.toFixed(1)} MWh (${(r.observedMwh / days.size).toFixed(2)} MWh a day)`,
+	);
 	console.log(`  Modelled generation  ${r.modelMwh.toFixed(1)} MWh (${(r.modelMwh / days.size).toFixed(2)} MWh a day)`);
 	console.log(`  Observed / modelled  ${r.share.toFixed(2)} overall, ± ${r.dailyShareSpread.toFixed(2)} day to day`);
-	console.log(`  Correlation          daily energy r = ${r.dailyR.toFixed(2)}, daylight half-hours r = ${r.halfHourR.toFixed(2)}`);
-	console.log(`  Shape error          ${(r.shapeError * 100).toFixed(0)}% of observed energy, after scaling the model by ${r.share.toFixed(2)}`);
-	console.log(`  Average peak         observed at ${r.peaks.observed}, modelled at ${r.peaks.model} (half-hour starting, NZ time)`);
-	console.log(`  Middle of the day    observed ${r.centres.observed}, modelled ${r.centres.model} (energy-weighted, NZ time)`);
+	console.log(
+		`  Correlation          daily energy r = ${r.dailyR.toFixed(2)}, daylight half-hours r = ${r.halfHourR.toFixed(2)}`,
+	);
+	console.log(
+		`  Shape error          ${(r.shapeError * 100).toFixed(0)}% of observed energy, after scaling the model by ${r.share.toFixed(2)}`,
+	);
+	console.log(
+		`  Average peak         observed at ${r.peaks.observed}, modelled at ${r.peaks.model} (half-hour starting, NZ time)`,
+	);
+	console.log(
+		`  Middle of the day    observed ${r.centres.observed}, modelled ${r.centres.model} (energy-weighted, NZ time)`,
+	);
 
 	console.log(`\n  By sky (clearness index), misses after scaling the model by ${r.share.toFixed(2)}:`);
 	console.log("    sky             days  clearness   share  daily miss  half-hour miss  half-hour r");

@@ -23,10 +23,28 @@ import { PvOutput, PvOutputError, type SystemInfo, spreadOrder } from "./pvoutpu
 
 // Points to search around, about 80 km apart where people are.
 const SEARCH_ORIGINS: [number, number][] = [
-	[-35.72, 174.32], [-36.75, 174.72], [-36.87, 174.76], [-37.0, 174.9], [-37.79, 175.28], [-37.69, 176.17],
-	[-38.14, 176.25], [-38.66, 178.02], [-39.06, 174.08], [-39.55, 176.85], [-40.35, 175.61], [-40.9, 175.0],
-	[-41.25, 174.8], [-41.27, 173.28], [-41.52, 173.95], [-43.4, 172.6], [-43.53, 172.63], [-43.9, 171.75],
-	[-44.4, 171.25], [-45.03, 168.9], [-45.87, 170.5], [-46.41, 168.35],
+	[-35.72, 174.32],
+	[-36.75, 174.72],
+	[-36.87, 174.76],
+	[-37.0, 174.9],
+	[-37.79, 175.28],
+	[-37.69, 176.17],
+	[-38.14, 176.25],
+	[-38.66, 178.02],
+	[-39.06, 174.08],
+	[-39.55, 176.85],
+	[-40.35, 175.61],
+	[-40.9, 175.0],
+	[-41.25, 174.8],
+	[-41.27, 173.28],
+	[-41.52, 173.95],
+	[-43.4, 172.6],
+	[-43.53, 172.63],
+	[-43.9, 171.75],
+	[-44.4, 171.25],
+	[-45.03, 168.9],
+	[-45.87, 170.5],
+	[-46.41, 168.35],
 ];
 const SEARCH_RADIUS_KM = 80;
 const SEEN_DAYS = 30;
@@ -56,7 +74,7 @@ const client = new PvOutput(apiKey, ownSystemId);
 // trying again a few times when the connection drops (PVOutput sometimes
 // resets it, and a long fetch outlives a laptop's sleep).
 async function withinLimit<T>(request: () => Promise<T>): Promise<T> {
-	for (let dropped = 0; ; ) {
+	for (let dropped = 0; ;) {
 		try {
 			const result = await request();
 			if (client.remaining !== null && client.remaining <= 1) await waitForReset();
@@ -67,7 +85,9 @@ async function withinLimit<T>(request: () => Promise<T>): Promise<T> {
 				continue;
 			}
 			if (error instanceof TypeError && error.message === "fetch failed" && ++dropped < 5) {
-				console.log(`${new Date().toISOString()} connection failed (${(error.cause as Error | undefined)?.message}); trying again`);
+				console.log(
+					`${new Date().toISOString()} connection failed (${(error.cause as Error | undefined)?.message}); trying again`,
+				);
 				await new Promise((resolve) => setTimeout(resolve, 30_000 * dropped));
 				continue;
 			}
@@ -92,7 +112,8 @@ function writeAtomically(path: string, body: string): void {
 async function findSystems(): Promise<void> {
 	const ids = new Set(option("ids", "").split(",").filter(Boolean));
 	for (const [lat, long] of SEARCH_ORIGINS) {
-		for (const result of await withinLimit(() => client.search(lat, long, SEARCH_RADIUS_KM, SEEN_DAYS))) ids.add(result.systemId);
+		for (const result of await withinLimit(() => client.search(lat, long, SEARCH_RADIUS_KM, SEEN_DAYS)))
+			ids.add(result.systemId);
 	}
 	const systems: CachedSystem[] = [];
 	for (const systemId of ids) {
@@ -114,7 +135,9 @@ async function fetchStatuses(): Promise<void> {
 	const to = option("to", from);
 	const every = Number(option("every", "1"));
 	if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from || !(every >= 1)) {
-		console.error("Usage: npm run pvoutput-status -- fetch --from YYYY-MM-DD [--to YYYY-MM-DD] [--every days] [--systems id,id]");
+		console.error(
+			"Usage: npm run pvoutput-status -- fetch --from YYYY-MM-DD [--to YYYY-MM-DD] [--every days] [--systems id,id]",
+		);
 		process.exit(1);
 	}
 	const listed = option("systems", "").split(",").filter(Boolean);
@@ -131,7 +154,9 @@ async function fetchStatuses(): Promise<void> {
 	}
 	const pending = spreadOrder(dates.length)
 		.map((i) => dates[i])
-		.flatMap((date) => systemIds.map((systemId) => ({ systemId, date, path: join(cache, "status", systemId, `${date}.txt`) })))
+		.flatMap((date) =>
+			systemIds.map((systemId) => ({ systemId, date, path: join(cache, "status", systemId, `${date}.txt`) })),
+		)
 		.filter(({ path }) => !existsSync(path));
 	console.log(`${pending.length} system-days to fetch (${systemIds.length} systems, ${dates.length} days)`);
 
@@ -149,6 +174,8 @@ async function fetchStatuses(): Promise<void> {
 if (command === "systems") await findSystems();
 else if (command === "fetch") await fetchStatuses();
 else {
-	console.error("Usage: npm run pvoutput-status -- systems [--ids id,id] | fetch --from YYYY-MM-DD [--to YYYY-MM-DD] [--every days] [--systems id,id]");
+	console.error(
+		"Usage: npm run pvoutput-status -- systems [--ids id,id] | fetch --from YYYY-MM-DD [--to YYYY-MM-DD] [--every days] [--systems id,id]",
+	);
 	process.exit(1);
 }

@@ -35,7 +35,12 @@ describe("clearSkyGhi", () => {
 describe("percentile", () => {
 	it("interpolates between ranks, as numpy does", () => {
 		expect(percentile([4, 1, 3, 2], 50)).toBe(2.5);
-		expect(percentile(Array.from({ length: 100 }, (_, i) => i), 2)).toBeCloseTo(1.98, 10);
+		expect(
+			percentile(
+				Array.from({ length: 100 }, (_, i) => i),
+				2,
+			),
+		).toBeCloseTo(1.98, 10);
 	});
 });
 

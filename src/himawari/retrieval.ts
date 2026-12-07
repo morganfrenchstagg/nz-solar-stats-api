@@ -66,7 +66,11 @@ export function sunGeometry(time: number, lat: number, long: number): Sun {
 	const g = ((2 * Math.PI) / 365) * (dayOfYear - 1 + (hour - 12) / 24);
 	const equationOfTime =
 		229.18 *
-		(0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+		(0.000075 +
+			0.001868 * Math.cos(g) -
+			0.032077 * Math.sin(g) -
+			0.014615 * Math.cos(2 * g) -
+			0.040849 * Math.sin(2 * g));
 	const declination =
 		0.006918 -
 		0.399912 * Math.cos(g) +
@@ -81,7 +85,11 @@ export function sunGeometry(time: number, lat: number, long: number): Sun {
 	return {
 		cosZenith: Math.sin(phi) * Math.sin(declination) + Math.cos(phi) * Math.cos(declination) * Math.cos(hourAngle),
 		earthSun:
-			1.00011 + 0.034221 * Math.cos(g) + 0.00128 * Math.sin(g) + 0.000719 * Math.cos(2 * g) + 0.000077 * Math.sin(2 * g),
+			1.00011 +
+			0.034221 * Math.cos(g) +
+			0.00128 * Math.sin(g) +
+			0.000719 * Math.cos(2 * g) +
+			0.000077 * Math.sin(2 * g),
 	};
 }
 
@@ -177,10 +185,18 @@ export function cloudIndex(reflectance: number, backgroundReflectance: number, t
 // Global, direct normal and diffuse sunlight from a pixel's normalised
 // reflectance and its background, with the sun at `scatteringDeg` to the
 // satellite.
-export function irradiance(reflectance: number, backgroundReflectance: number, sun: Sun, scatteringDeg: number, tables = TABLES): Irradiance {
+export function irradiance(
+	reflectance: number,
+	backgroundReflectance: number,
+	sun: Sun,
+	scatteringDeg: number,
+	tables = TABLES,
+): Irradiance {
 	const index = cloudIndex(reflectance, backgroundReflectance, tables);
 	const cosZenith = Math.min(Math.max(sun.cosZenith, MIN_COS_ZENITH), 1);
-	const factor = tables.scatteringFactor ? lookUpScattering(tables.scatteringFactor, index, cosZenith, scatteringDeg) : 1;
+	const factor = tables.scatteringFactor
+		? lookUpScattering(tables.scatteringFactor, index, cosZenith, scatteringDeg)
+		: 1;
 	const ghiWm2 = lookUp(tables.clearSkyIndex, index, cosZenith) * factor * clearSkyGhi(sun);
 	const clearness = ghiWm2 / Math.max(SOLAR_CONSTANT_WM2 * sun.earthSun * sun.cosZenith, 1);
 	const diffuseShare = Math.min(Math.max(lookUp(tables.diffuseShare, clearness, cosZenith), 0), 1);
@@ -205,7 +221,9 @@ function lookUp(table: Table, x: number, cosZenith: number): number {
 // The scattering table's value: each angle's table looked up, then
 // interpolated between the angles, holding the end values.
 function lookUpScattering(table: ScatteringTable, x: number, cosZenith: number, scatteringDeg: number): number {
-	const byAngle = table.values.map((values) => lookUp({ x: table.x, cosZenith: table.cosZenith, values }, x, cosZenith));
+	const byAngle = table.values.map((values) =>
+		lookUp({ x: table.x, cosZenith: table.cosZenith, values }, x, cosZenith),
+	);
 	return interpolate(table.scatteringDeg, byAngle, scatteringDeg);
 }
 

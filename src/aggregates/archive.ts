@@ -72,13 +72,19 @@ export async function runWeatherArchiveJob(env: Env, now = new Date()): Promise<
 		const unavailableAt = days.get(date)?.unavailableAt;
 		return unavailableAt != null && now.getTime() - Date.parse(unavailableAt) < RETRY_AFTER_MS;
 	};
-	const missing = datesBetween(first, last).filter((date) => !days.get(date)?.weather && !unindexed.has(date) && !tried(date));
+	const missing = datesBetween(first, last).filter(
+		(date) => !days.get(date)?.weather && !unindexed.has(date) && !tried(date),
+	);
 	const moved = results.filter((day) => day.weather && !day.pointsCurrent && !tried(day.date)).map((day) => day.date);
 	const recent = addDays(nzDate(now), -SATELLITE_RETRY_DAYS);
 	const gappy = results
 		.filter((day) => day.weather && day.unavailableAt !== null && day.date >= recent && !tried(day.date))
 		.map((day) => day.date);
-	const wanted = [missing, moved, gappy].find((dates) => dates.length > 0)?.sort().reverse() ?? [];
+	const wanted =
+		[missing, moved, gappy]
+			.find((dates) => dates.length > 0)
+			?.sort()
+			.reverse() ?? [];
 	if (wanted.length === 0) return [];
 
 	const window = wanted.filter((date) => date > addDays(wanted[0], -DAYS_PER_FETCH)).reverse();
@@ -130,7 +136,11 @@ export async function runWeatherArchiveJob(env: Env, now = new Date()): Promise<
 
 	const archived = [...stored];
 	console.log(
-		JSON.stringify({ message: "Weather archive job finished", archived, unavailable: window.filter((date) => !stored.has(date)) }),
+		JSON.stringify({
+			message: "Weather archive job finished",
+			archived,
+			unavailable: window.filter((date) => !stored.has(date)),
+		}),
 	);
 	return archived;
 }

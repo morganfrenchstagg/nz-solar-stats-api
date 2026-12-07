@@ -111,7 +111,11 @@ for (const [gxp, members] of [...assigned].sort(([a], [b]) => a.localeCompare(b)
 	for (const h of members) {
 		const row = Math.floor(h.lat / PIXEL_DEGREES);
 		const column = Math.floor(h.long / PIXEL_DEGREES);
-		const pixel = pixels.get(`${row},${column}`) ?? { lat: (row + 0.5) * PIXEL_DEGREES, long: (column + 0.5) * PIXEL_DEGREES, population: 0 };
+		const pixel = pixels.get(`${row},${column}`) ?? {
+			lat: (row + 0.5) * PIXEL_DEGREES,
+			long: (column + 0.5) * PIXEL_DEGREES,
+			population: 0,
+		};
 		pixel.population += h.population;
 		pixels.set(`${row},${column}`, pixel);
 	}
@@ -131,12 +135,16 @@ for (const [gxp, members] of [...assigned].sort(([a], [b]) => a.localeCompare(b)
 function mostPopulated<T extends { population: number }>(pixels: T[], population: number): T[] {
 	const sorted = pixels.sort((a, b) => b.population - a.population);
 	let covered = 0;
-	const kept = sorted.findIndex((pixel, i) => (covered += pixel.population) >= PEOPLE_COVERED * population && i + 1 >= MIN_PIXELS);
+	const kept = sorted.findIndex(
+		(pixel, i) => (covered += pixel.population) >= PEOPLE_COVERED * population && i + 1 >= MIN_PIXELS,
+	);
 	return kept === -1 ? sorted : sorted.slice(0, kept + 1);
 }
 
 // One GXP a line, so regenerating gives readable diffs.
-const lines = Object.entries(locations).map(([gxp, location]) => `\t\t${JSON.stringify(gxp)}: ${JSON.stringify(location)}`);
+const lines = Object.entries(locations).map(
+	([gxp, location]) => `\t\t${JSON.stringify(gxp)}: ${JSON.stringify(location)}`,
+);
 writeFileSync(
 	OUT,
 	[
@@ -150,4 +158,6 @@ writeFileSync(
 	].join("\n"),
 );
 console.log(`Wrote ${Object.keys(locations).length} GXPs (${hexagons.length} hexagons) to ${OUT.pathname}`);
-console.log(`Left out ${offGrid.hexagons} hexagons (${Math.round(offGrid.population)} people) over ${MAX_GXP_DISTANCE_KM} km from any GXP`);
+console.log(
+	`Left out ${offGrid.hexagons} hexagons (${Math.round(offGrid.population)} people) over ${MAX_GXP_DISTANCE_KM} km from any GXP`,
+);

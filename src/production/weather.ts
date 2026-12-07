@@ -12,7 +12,14 @@ import {
 	type WeatherPoints,
 } from "./blend";
 import { BACKGROUND_DAYS, sunGeometry } from "../himawari/retrieval";
-import { type HimawariState, type IrradianceDay, irradianceKey, LABEL_DELAY_MS, readJson, STATE_KEY } from "../himawari/store";
+import {
+	type HimawariState,
+	type IrradianceDay,
+	irradianceKey,
+	LABEL_DELAY_MS,
+	readJson,
+	STATE_KEY,
+} from "../himawari/store";
 
 const OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast";
 const OPEN_METEO_SATELLITE_URL = "https://satellite-api.open-meteo.com/v1/archive";
@@ -149,8 +156,11 @@ export function nzDate(instant: Date): string {
 }
 
 function nzHour(instant: Date): number {
-	const parts = new Intl.DateTimeFormat("en-NZ", { timeZone: "Pacific/Auckland", hour: "numeric", hourCycle: "h23" })
-		.formatToParts(instant);
+	const parts = new Intl.DateTimeFormat("en-NZ", {
+		timeZone: "Pacific/Auckland",
+		hour: "numeric",
+		hourCycle: "h23",
+	}).formatToParts(instant);
 	return Number(parts.find((part) => part.type === "hour")!.value);
 }
 
@@ -175,7 +185,10 @@ export async function getWeather(
 ): Promise<{ weather: DayWeather; forecastOnly: DayWeather }> {
 	const forecast = await getForecast(db, locations, date, now);
 	const satellite = await getSatellite(db, bucket, locations, date, now, forecast);
-	return { weather: blendWeather(forecast, satellite, locations), forecastOnly: blendWeather(forecast, null, locations) };
+	return {
+		weather: blendWeather(forecast, satellite, locations),
+		forecastOnly: blendWeather(forecast, null, locations),
+	};
 }
 
 // A day's weather at each location every 10 minutes, from its forecast and
@@ -297,8 +310,7 @@ export function weatherTakenAtPoints(
 	locations: WeatherLocation[],
 ): boolean {
 	return (
-		takenAt(forecast.points, locations, forecastPoint) &&
-		(satellite === null || satelliteTakenAt(satellite, locations))
+		takenAt(forecast.points, locations, forecastPoint) && (satellite === null || satelliteTakenAt(satellite, locations))
 	);
 }
 
@@ -306,12 +318,7 @@ function sunlitTimes(forecast: Forecast): number[] {
 	return forecast.times.filter((_, i) => Object.values(forecast.locations).some((location) => location.ghiWm2[i] > 0));
 }
 
-async function getForecast(
-	db: D1Database,
-	locations: WeatherLocation[],
-	date: string,
-	now: Date,
-): Promise<Forecast> {
+async function getForecast(db: D1Database, locations: WeatherLocation[], date: string, now: Date): Promise<Forecast> {
 	const cached = await db
 		.prepare("SELECT forecast FROM weather_forecasts WHERE nz_date = ?")
 		.bind(date)
@@ -672,7 +679,8 @@ async function fetchSatelliteReadings(
 				timeformat: "unixtime",
 			})}`,
 		);
-		if (!res.ok) throw new WeatherFetchError(`Open-Meteo satellite request failed (${res.status}): ${await res.text()}`);
+		if (!res.ok)
+			throw new WeatherFetchError(`Open-Meteo satellite request failed (${res.status}): ${await res.text()}`);
 		const body = await res.json<OpenMeteoSatellite | OpenMeteoSatellite[]>();
 		readings.push(...(Array.isArray(body) ? body : [body]));
 	}
@@ -693,7 +701,8 @@ function satelliteDay(
 ): SatelliteDay {
 	const onDay = readings.dates.map((day) => day === date);
 	const ofDay = <T>(values: T[]) => values.filter((_, i) => onDay[i]);
-	const pixelsOf = (location: WeatherLocation) => location.openMeteoPixels.map((pixel) => readings.pixels.get(point(pixel))!);
+	const pixelsOf = (location: WeatherLocation) =>
+		location.openMeteoPixels.map((pixel) => readings.pixels.get(point(pixel))!);
 	const empty = locations.every((location) =>
 		pixelsOf(location).every((pixel) => ofDay(pixel[OPEN_METEO_VARIABLES.ghiWm2]).every((value) => value === null)),
 	);

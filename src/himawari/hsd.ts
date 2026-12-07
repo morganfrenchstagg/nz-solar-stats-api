@@ -55,7 +55,10 @@ export function parseSegment(bytes: Uint8Array): Segment {
 	const observed: [number, number][] = [];
 	for (let i = 0, n = view.getUint16(b9 + 3, true); i < n; i++) {
 		const entry = b9 + 5 + i * 10;
-		observed.push([view.getUint16(entry, true), Math.round((view.getFloat64(entry + 2, true) - MJD_UNIX_EPOCH) * DAY_MS)]);
+		observed.push([
+			view.getUint16(entry, true),
+			Math.round((view.getFloat64(entry + 2, true) - MJD_UNIX_EPOCH) * DAY_MS),
+		]);
 	}
 	const segment: Segment = {
 		view,
@@ -75,7 +78,8 @@ export function parseSegment(bytes: Uint8Array): Segment {
 		albedoFactor: view.getFloat64(b5 + 35, true),
 		observed,
 	};
-	if (bytes.length < segment.headerLength + segment.columns * segment.lines * 2) throw new Error("HSD file is cut short");
+	if (bytes.length < segment.headerLength + segment.columns * segment.lines * 2)
+		throw new Error("HSD file is cut short");
 	return segment;
 }
 

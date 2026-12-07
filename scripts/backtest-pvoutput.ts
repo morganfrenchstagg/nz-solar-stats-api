@@ -116,7 +116,9 @@ for (const systemId of candidates) {
 		continue;
 	}
 	if (client.remaining !== null && client.remaining < REQUESTS_PER_SYSTEM) {
-		skipped.push(`${systemId} and later (rate limit, resets ${client.resetsAt?.toLocaleTimeString("en-NZ") ?? "within the hour"})`);
+		skipped.push(
+			`${systemId} and later (rate limit, resets ${client.resetsAt?.toLocaleTimeString("en-NZ") ?? "within the hour"})`,
+		);
 		break;
 	}
 	try {
@@ -125,14 +127,19 @@ for (const systemId of candidates) {
 		const nameplateKw = Math.min(info.sizeW, info.inverterW ?? Infinity) / 1000;
 		// A single system sits on one satellite pixel.
 		const system = { lat: info.lat, long: info.long };
-		const weather = await fetchWeather({ forecast: system, pixels: [{ ...system, weight: 1 }] }, from, to, { source: weatherSource });
+		const weather = await fetchWeather({ forecast: system, pixels: [{ ...system, weight: 1 }] }, from, to, {
+			source: weatherSource,
+		});
 		const days = outputs
 			// A day with nothing generated is an outage or a missed upload, not weather.
 			.filter((output) => output.generatedWh && output.date >= from && output.date <= to)
 			.map((output) => ({
 				date: output.date,
 				actualKwh: output.generatedWh! / 1000,
-				modelKwh: modelKwh(weather, nzMidnight(output.date), nzMidnight(shiftDate(output.date, 1)), { rooftopMw: nameplateKw / 1000, farmMw: 0 }),
+				modelKwh: modelKwh(weather, nzMidnight(output.date), nzMidnight(shiftDate(output.date, 1)), {
+					rooftopMw: nameplateKw / 1000,
+					farmMw: 0,
+				}),
 				clearness: clearnessIndex(weather, output.date),
 			}));
 		if (days.length < MIN_DAYS) {
@@ -146,7 +153,10 @@ for (const systemId of candidates) {
 			nameplateKw,
 			days,
 			ratio: sum(days.map((d) => d.actualKwh)) / sum(days.map((d) => d.modelKwh)),
-			dailyR: correlation(days.map((d) => d.actualKwh), days.map((d) => d.modelKwh)),
+			dailyR: correlation(
+				days.map((d) => d.actualKwh),
+				days.map((d) => d.modelKwh),
+			),
 		});
 		process.stdout.write(".");
 	} catch (error) {
@@ -166,7 +176,9 @@ console.log();
 if (results.length === 0) {
 	console.log(`\nNo systems to compare. Skipped: ${skipped.join(", ") || "none found"}`);
 	if (donationRefused) {
-		console.log("PVOutput only shares other people's systems with Donation mode accounts; try --systems with your own id.");
+		console.log(
+			"PVOutput only shares other people's systems with Donation mode accounts; try --systems with your own id.",
+		);
 	}
 	process.exit(1);
 }
@@ -181,7 +193,18 @@ if (outPath) {
 			"system_id,name,date,nameplate_kw,orientation,tilt,actual_kwh,model_kwh,clearness,sky",
 			...results.flatMap((r) =>
 				r.days.map((d) =>
-					[r.systemId, `"${r.info.name.replaceAll('"', "'")}"`, d.date, r.nameplateKw, r.info.orientation, r.info.tiltDegrees ?? "", d.actualKwh.toFixed(3), d.modelKwh.toFixed(3), d.clearness.toFixed(3), skyOf(d.clearness)].join(","),
+					[
+						r.systemId,
+						`"${r.info.name.replaceAll('"', "'")}"`,
+						d.date,
+						r.nameplateKw,
+						r.info.orientation,
+						r.info.tiltDegrees ?? "",
+						d.actualKwh.toFixed(3),
+						d.modelKwh.toFixed(3),
+						d.clearness.toFixed(3),
+						skyOf(d.clearness),
+					].join(","),
 				),
 			),
 		].join("\n") + "\n",
@@ -191,35 +214,56 @@ if (outPath) {
 
 function report(results: SystemResult[]) {
 	console.log(`\n${results.length} systems near ${site!.description}, ${from} to ${to}`);
-	console.log("system    name                  km  panels kW  inverter kW  orient  tilt  days  kWh/kW/day actual/model  ratio  daily r");
+	console.log(
+		"system    name                  km  panels kW  inverter kW  orient  tilt  days  kWh/kW/day actual/model  ratio  daily r",
+	);
 	for (const r of [...results].sort((a, b) => a.ratio - b.ratio)) {
 		const perKwDay = (kwh: number[]) => sum(kwh) / r.nameplateKw / r.days.length;
 		console.log(
-			`${r.systemId.padEnd(8)}  ${r.info.name.slice(0, 20).padEnd(20)}  ${r.distanceKm.toFixed(0).padStart(2)}  ${(r.info.sizeW / 1000).toFixed(1).padStart(9)}  ${(r.info.inverterW === null ? "?" : (r.info.inverterW / 1000).toFixed(1)).padStart(11)}  ${r.info.orientation.padEnd(6)}  ${String(r.info.tiltDegrees ?? "?").padStart(4)}  ${String(r.days.length).padStart(4)}  ${perKwDay(r.days.map((d) => d.actualKwh)).toFixed(2).padStart(8)} / ${perKwDay(r.days.map((d) => d.modelKwh)).toFixed(2)}  ${r.ratio.toFixed(2).padStart(5)}  ${r.dailyR.toFixed(2).padStart(7)}`,
+			`${r.systemId.padEnd(8)}  ${r.info.name.slice(0, 20).padEnd(20)}  ${r.distanceKm.toFixed(0).padStart(2)}  ${(r.info.sizeW / 1000).toFixed(1).padStart(9)}  ${(r.info.inverterW === null ? "?" : (r.info.inverterW / 1000).toFixed(1)).padStart(11)}  ${r.info.orientation.padEnd(6)}  ${String(r.info.tiltDegrees ?? "?").padStart(4)}  ${String(r.days.length).padStart(4)}  ${perKwDay(
+				r.days.map((d) => d.actualKwh),
+			)
+				.toFixed(2)
+				.padStart(
+					8,
+				)} / ${perKwDay(r.days.map((d) => d.modelKwh)).toFixed(2)}  ${r.ratio.toFixed(2).padStart(5)}  ${r.dailyR.toFixed(2).padStart(7)}`,
 		);
 	}
 
 	const allDays = results.flatMap((r) => r.days);
 	const ratios = results.map((r) => r.ratio).sort((a, b) => a - b);
-	console.log(`\n  Actual / modelled    ${(sum(allDays.map((d) => d.actualKwh)) / sum(allDays.map((d) => d.modelKwh))).toFixed(2)} pooled; by system median ${median(ratios).toFixed(2)}, range ${ratios[0].toFixed(2)}–${ratios[ratios.length - 1].toFixed(2)}`);
+	console.log(
+		`\n  Actual / modelled    ${(sum(allDays.map((d) => d.actualKwh)) / sum(allDays.map((d) => d.modelKwh))).toFixed(2)} pooled; by system median ${median(ratios).toFixed(2)}, range ${ratios[0].toFixed(2)}–${ratios[ratios.length - 1].toFixed(2)}`,
+	);
 	console.log(`  Daily correlation    median r = ${median(results.map((r) => r.dailyR)).toFixed(2)}`);
 
 	const groups = new Map<string, SystemResult[]>();
 	for (const r of results) {
-		const group = r.info.orientation === "N" ? "north" : ["NE", "NW"].includes(r.info.orientation) ? "north-east/west" : ["E", "W", "EW"].includes(r.info.orientation) ? "east/west" : "other";
+		const group =
+			r.info.orientation === "N"
+				? "north"
+				: ["NE", "NW"].includes(r.info.orientation)
+					? "north-east/west"
+					: ["E", "W", "EW"].includes(r.info.orientation)
+						? "east/west"
+						: "other";
 		groups.set(group, [...(groups.get(group) ?? []), r]);
 	}
 	console.log("\n  By orientation       systems  actual/modelled");
 	for (const [group, members] of groups) {
 		const days = members.flatMap((r) => r.days);
-		console.log(`    ${group.padEnd(18)} ${String(members.length).padStart(7)}  ${(sum(days.map((d) => d.actualKwh)) / sum(days.map((d) => d.modelKwh))).toFixed(2).padStart(15)}`);
+		console.log(
+			`    ${group.padEnd(18)} ${String(members.length).padStart(7)}  ${(sum(days.map((d) => d.actualKwh)) / sum(days.map((d) => d.modelKwh))).toFixed(2).padStart(15)}`,
+		);
 	}
 
 	// Misses are after scaling each system by its own ratio, so they show the
 	// weather's errors rather than the system's size or orientation.
 	console.log("\n  By sky               system-days  actual/modelled  daily miss");
 	for (const { name } of SKIES) {
-		const days = results.flatMap((r) => r.days.filter((d) => skyOf(d.clearness) === name).map((d) => ({ ...d, scaled: d.modelKwh * r.ratio })));
+		const days = results.flatMap((r) =>
+			r.days.filter((d) => skyOf(d.clearness) === name).map((d) => ({ ...d, scaled: d.modelKwh * r.ratio })),
+		);
 		if (days.length === 0) continue;
 		const actual = sum(days.map((d) => d.actualKwh));
 		console.log(

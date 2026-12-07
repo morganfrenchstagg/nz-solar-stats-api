@@ -54,7 +54,12 @@ describe("dailyEnergy", () => {
 describe("sumEnergy", () => {
 	it("adds periods up, with GXPs that only some have", () => {
 		const day = (from: string, gxps: Record<string, number>) => ({ from, to: from, days: 1, totalMwh: 0, gxps });
-		expect(sumEnergy("2026-10-01", "2026-10-31", [day("2026-10-01", { ISL: 1.5 }), day("2026-10-02", { ISL: 1, ASB: 0.25 })])).toEqual({
+		expect(
+			sumEnergy("2026-10-01", "2026-10-31", [
+				day("2026-10-01", { ISL: 1.5 }),
+				day("2026-10-02", { ISL: 1, ASB: 0.25 }),
+			]),
+		).toEqual({
 			from: "2026-10-01",
 			to: "2026-10-31",
 			days: 2,

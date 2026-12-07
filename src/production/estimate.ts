@@ -152,7 +152,8 @@ export function beamShare(array: PanelArray, sun: Sun): number {
 	const elevation = sun.elevationDeg;
 	if (elevation <= at[0]) return share[0];
 	for (let i = 1; i < at.length; i++) {
-		if (elevation <= at[i]) return share[i - 1] + ((share[i] - share[i - 1]) * (elevation - at[i - 1])) / (at[i] - at[i - 1]);
+		if (elevation <= at[i])
+			return share[i - 1] + ((share[i] - share[i - 1]) * (elevation - at[i - 1])) / (at[i] - at[i - 1]);
 	}
 	return share[share.length - 1];
 }
@@ -192,16 +193,18 @@ export function estimateProduction(
 		const profileMw = weather.times.map((time, i) => {
 			const sky = { ghiWm2: location.ghiWm2[i], dniWm2: location.dniWm2[i], dhiWm2: location.dhiWm2[i] };
 			const sun = sunAt(time, location.lat, location.long);
-			return round(
-				outputMw(sky, sun, location.temperatureC[i], time - METERED_WINDOW_MS, time + METERED_WINDOW_MS),
-			);
+			return round(outputMw(sky, sun, location.temperatureC[i], time - METERED_WINDOW_MS, time + METERED_WINDOW_MS));
 		});
 		if (!at) {
 			return { ...gxp, productionMw: null, irradianceWm2: null, temperatureC: null, profileMw };
 		}
 
 		const valueNow = (values: number[]) => valueAt(weather.times, values, at.getTime());
-		const sky = { ghiWm2: valueNow(location.ghiWm2), dniWm2: valueNow(location.dniWm2), dhiWm2: valueNow(location.dhiWm2) };
+		const sky = {
+			ghiWm2: valueNow(location.ghiWm2),
+			dniWm2: valueNow(location.dniWm2),
+			dhiWm2: valueNow(location.dhiWm2),
+		};
 		const sun = sunAt(at.getTime(), location.lat, location.long);
 		const temperatureNow = valueNow(location.temperatureC);
 		return {

@@ -104,7 +104,15 @@ export interface GxpCapacityMonth extends CapacityMonth {
 
 export interface GxpCapacities {
 	capacityMonthEnd: string;
-	gxps: { gxp: string; name: string; lat: number; long: number; distributedMw: number; farmMw: number; growthMwPerMonth: number }[];
+	gxps: {
+		gxp: string;
+		name: string;
+		lat: number;
+		long: number;
+		distributedMw: number;
+		farmMw: number;
+		growthMwPerMonth: number;
+	}[];
 }
 
 // Each GXP with solar's capacity on a date, largest first, from its snapshots
@@ -163,9 +171,11 @@ export function productionEstimate(
 	const estimates = estimateProduction(capacities, weather, at, meteredFarms);
 	// Only the sunlight differs: Rānui's readings are used in both.
 	const forecastProfiles =
-		forecastOnly && estimateProduction(capacities, forecastOnly, null, meteredFarms).map((estimate) => estimate.profileMw);
+		forecastOnly &&
+		estimateProduction(capacities, forecastOnly, null, meteredFarms).map((estimate) => estimate.profileMw);
 	const sum = (values: number[]) => round(values.reduce((total, value) => total + value, 0));
-	const sumProfiles = (profiles: number[][]) => weather.times.map((_, index) => sum(profiles.map((profile) => profile[index])));
+	const sumProfiles = (profiles: number[][]) =>
+		weather.times.map((_, index) => sum(profiles.map((profile) => profile[index])));
 	const temperatures = weather.model === ARCHIVE_MODEL ? ", with temperatures from Copernicus ERA5" : "";
 
 	return {

@@ -36,7 +36,11 @@ export interface View {
 // How a point is seen from the satellite, over `subLongitude`.
 export function viewGeometry(lat: number, long: number, subLongitude: number): View {
 	const [phi, lambda, under] = [lat * RADIANS, long * RADIANS, subLongitude * RADIANS];
-	const ground = [EARTH_KM * Math.cos(phi) * Math.cos(lambda), EARTH_KM * Math.cos(phi) * Math.sin(lambda), EARTH_KM * Math.sin(phi)];
+	const ground = [
+		EARTH_KM * Math.cos(phi) * Math.cos(lambda),
+		EARTH_KM * Math.cos(phi) * Math.sin(lambda),
+		EARTH_KM * Math.sin(phi),
+	];
 	const sight = [SATELLITE_KM * Math.cos(under) - ground[0], SATELLITE_KM * Math.sin(under) - ground[1], -ground[2]];
 	const along = (axis: number[]) => sight[0] * axis[0] + sight[1] * axis[1] + sight[2] * axis[2];
 	const east = along([-Math.sin(lambda), Math.cos(lambda), 0]);
@@ -68,7 +72,11 @@ export function cloudShift(
 		north += toSun * Math.cos(sun.azimuthDeg * RADIANS);
 	}
 	const here = lineColumn(projection, lat, long);
-	const there = lineColumn(projection, lat + north / KM_PER_DEGREE, long + east / (KM_PER_DEGREE * Math.cos(lat * RADIANS)));
+	const there = lineColumn(
+		projection,
+		lat + north / KM_PER_DEGREE,
+		long + east / (KM_PER_DEGREE * Math.cos(lat * RADIANS)),
+	);
 	return [Math.round(there.line - here.line), Math.round(there.column - here.column)];
 }
 
@@ -82,9 +90,17 @@ export const SUB_LONGITUDE_DEG = 140.7;
 // scatter light mostly onwards, so they look brightest at small angles.
 export function scatteringAngle(view: View, time: number, lat: number, long: number): number {
 	const sun = sunAt(time, lat, long);
-	const [elevation, azimuth, viewZenith] = [sun.elevationDeg * RADIANS, sun.azimuthDeg * RADIANS, view.zenithDeg * RADIANS];
+	const [elevation, azimuth, viewZenith] = [
+		sun.elevationDeg * RADIANS,
+		sun.azimuthDeg * RADIANS,
+		view.zenithDeg * RADIANS,
+	];
 	const toSun = [Math.cos(elevation) * Math.sin(azimuth), Math.cos(elevation) * Math.cos(azimuth), Math.sin(elevation)];
-	const toSatellite = [Math.sin(viewZenith) * view.towards[0], Math.sin(viewZenith) * view.towards[1], Math.cos(viewZenith)];
+	const toSatellite = [
+		Math.sin(viewZenith) * view.towards[0],
+		Math.sin(viewZenith) * view.towards[1],
+		Math.cos(viewZenith),
+	];
 	const cosine = -(toSun[0] * toSatellite[0] + toSun[1] * toSatellite[1] + toSun[2] * toSatellite[2]);
 	return Math.acos(Math.min(Math.max(cosine, -1), 1)) / RADIANS;
 }

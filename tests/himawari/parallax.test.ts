@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { parseSegment } from "../../src/himawari/hsd";
-import { CLOUD_HEIGHT_KM, cloudShift, SUB_LONGITUDE_DEG, scatteringAngle, viewGeometry } from "../../src/himawari/parallax";
+import {
+	CLOUD_HEIGHT_KM,
+	cloudShift,
+	SUB_LONGITUDE_DEG,
+	scatteringAngle,
+	viewGeometry,
+} from "../../src/himawari/parallax";
 import { buildSegment, countFor } from "./segment";
 
 const segment = parseSegment(buildSegment(countFor(0.3), Date.parse("2026-12-02T00:08:00Z")));

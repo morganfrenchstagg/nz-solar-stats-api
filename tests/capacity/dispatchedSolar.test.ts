@@ -74,18 +74,12 @@ const ruakaka: SolarFarm = {
 
 // [name or NSP, month end, MW to 1dp], to keep expectations readable.
 function summarise(steps: (CapacityStep & { name?: string })[]) {
-	return steps.map((step) => [
-		step.name ?? step.nsp,
-		step.monthEnd,
-		Math.round(step.mw * 10) / 10,
-	]);
+	return steps.map((step) => [step.name ?? step.nsp, step.monthEnd, Math.round(step.mw * 10) / 10]);
 }
 
 describe("findCapacitySteps", () => {
 	it("finds farm-sized steps but not ICPs moving between NSPs", () => {
-		expect(summarise(findCapacitySteps(emiRows("ISL0661ORONGN")))).toEqual([
-			["ISL0661ORONGN", "2026-07-31", 160.1],
-		]);
+		expect(summarise(findCapacitySteps(emiRows("ISL0661ORONGN")))).toEqual([["ISL0661ORONGN", "2026-07-31", 160.1]]);
 	});
 
 	it("treats an NSP that appears part way through as starting from nothing", () => {
@@ -100,11 +94,7 @@ describe("findCapacitySteps", () => {
 				newInstallCount: 1,
 			},
 		];
-		expect(summarise(findCapacitySteps(rows))).toContainEqual([
-			"ISL0331ORONGN",
-			"2026-08-31",
-			12,
-		]);
+		expect(summarise(findCapacitySteps(rows))).toContainEqual(["ISL0331ORONGN", "2026-08-31", 12]);
 	});
 });
 
@@ -207,9 +197,7 @@ describe("attributeStepsToFarms", () => {
 	it("claims steps at a grid-connected farm's GXP around when it's commissioned", () => {
 		const steps = findCapacitySteps([...emiRows("WHU0331POCOGN"), ...emiRows("PAO1101POCOGN")]);
 		// Piako's May step was local generation, apart from what moved to Waihou.
-		expect(summarise(attributeStepsToFarms(steps, [tauhei], "2026-10-31"))).toEqual([
-			["Tauhei", "2026-05-31", 13.3],
-		]);
+		expect(summarise(attributeStepsToFarms(steps, [tauhei], "2026-10-31"))).toEqual([["Tauhei", "2026-05-31", 13.3]]);
 		const later = { ...tauhei, commissioned: "2026-07-01T00:00:00.000Z" };
 		const earlier = { ...tauhei, commissioned: "2026-01-01T00:00:00.000Z" };
 		expect(attributeStepsToFarms(steps, [later], "2026-10-31")).toHaveLength(1);

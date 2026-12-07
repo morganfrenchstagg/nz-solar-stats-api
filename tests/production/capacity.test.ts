@@ -22,7 +22,10 @@ describe("growthMwPerMonth", () => {
 		// Half-life of three months: the latest change has twice the weight of one three months older.
 		const rate = growthMwPerMonth(snapshots([0.1, 0.1, 0.1, 0.4]));
 		const weights = [0.5 ** 1, 0.5 ** (2 / 3), 0.5 ** (1 / 3), 1];
-		expect(rate).toBeCloseTo((0.1 * (weights[0] + weights[1] + weights[2]) + 0.4) / weights.reduce((a, b) => a + b), 10);
+		expect(rate).toBeCloseTo(
+			(0.1 * (weights[0] + weights[1] + weights[2]) + 0.4) / weights.reduce((a, b) => a + b),
+			10,
+		);
 		expect(rate).toBeGreaterThan(0.2);
 	});
 

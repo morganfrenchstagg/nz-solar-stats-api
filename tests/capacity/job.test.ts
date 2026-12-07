@@ -38,14 +38,30 @@ const generators = [
 		site: "KPS",
 		name: "Kōwhai Park",
 		units: [
-			{ name: "Kōwhai Park", unitCode: "KPS0", node: "ISL0661 KPS0", capacity: 150, fuel: "Solar", fuelCode: "SOL", commissioned: "2026-08-13T02:00:00.000Z" },
+			{
+				name: "Kōwhai Park",
+				unitCode: "KPS0",
+				node: "ISL0661 KPS0",
+				capacity: 150,
+				fuel: "Solar",
+				fuelCode: "SOL",
+				commissioned: "2026-08-13T02:00:00.000Z",
+			},
 		],
 	},
 	{
 		site: "COL",
 		name: "Coleridge",
 		units: [
-			{ name: "Coleridge", unitCode: "COL0", node: "COL0661 COL0", capacity: 39, fuel: "Hydro", fuelCode: "HYD", commissioned: "1914-12-31T12:00:00.000Z" },
+			{
+				name: "Coleridge",
+				unitCode: "COL0",
+				node: "COL0661 COL0",
+				capacity: 39,
+				fuel: "Hydro",
+				fuelCode: "HYD",
+				commissioned: "1914-12-31T12:00:00.000Z",
+			},
 		],
 	},
 ];
@@ -89,9 +105,7 @@ describe("runCapacityJob", () => {
 			{ month_end: "2026-09-30", installed_mw: 209.694, dispatched_mw: 160.117, distributed_mw: 49.577 },
 		]);
 		const steps = await env.DB.prepare("SELECT node, nsp, month_end FROM dispatched_solar_steps").all();
-		expect(steps.results).toEqual([
-			{ node: "ISL0661 KPS0", nsp: "ISL0661ORONGN", month_end: "2026-07-31" },
-		]);
+		expect(steps.results).toEqual([{ node: "ISL0661 KPS0", nsp: "ISL0661ORONGN", month_end: "2026-07-31" }]);
 		const gxps = await env.DB.prepare("SELECT site_id, name FROM gxps ORDER BY site_id").all();
 		expect(gxps.results).toEqual([
 			{ site_id: "ISL", name: "Islington" },
@@ -107,7 +121,17 @@ describe("runCapacityJob", () => {
 			{
 				site: "HTR",
 				name: "Te Herenga o Te Rā",
-				units: [{ name: "Te Herenga o Te Rā", unitCode: "HTR0", node: "WAI0331 HTR0", capacity: 34, fuel: "Solar", fuelCode: "SOL", commissioned: "2024-12-17T06:20:00.000Z" }],
+				units: [
+					{
+						name: "Te Herenga o Te Rā",
+						unitCode: "HTR0",
+						node: "WAI0331 HTR0",
+						capacity: 34,
+						fuel: "Solar",
+						fuelCode: "SOL",
+						commissioned: "2024-12-17T06:20:00.000Z",
+					},
+				],
 			},
 		]);
 		await runCapacityJob(env, now);
@@ -146,12 +170,42 @@ describe("runCapacityJob", () => {
 			site: "TAH",
 			name: "Tauhei",
 			location: { lat: -37.5802, long: 175.7122 },
-			units: [{ name: "Tauhei", unitCode: "TAH0", node: "WHU1101 TAH0", capacity: 150, fuel: "Solar", fuelCode: "SOL", commissioned: "2026-05-01T01:15:00.000Z" }],
+			units: [
+				{
+					name: "Tauhei",
+					unitCode: "TAH0",
+					node: "WHU1101 TAH0",
+					capacity: 150,
+					fuel: "Solar",
+					fuelCode: "SOL",
+					commissioned: "2026-05-01T01:15:00.000Z",
+				},
+			],
 		};
-		mockSources(csv, [tauhei], [
-			{ long: 175.5608, lat: -37.6507, siteId: "PAO", description: "Piako", type: "ACSTN", gridZone: 4, island: "north" },
-			{ long: 175.6832, lat: -37.5692, siteId: "WHU", description: "Waihou", type: "ACSTN", gridZone: 4, island: "north" },
-		]);
+		mockSources(
+			csv,
+			[tauhei],
+			[
+				{
+					long: 175.5608,
+					lat: -37.6507,
+					siteId: "PAO",
+					description: "Piako",
+					type: "ACSTN",
+					gridZone: 4,
+					island: "north",
+				},
+				{
+					long: 175.6832,
+					lat: -37.5692,
+					siteId: "WHU",
+					description: "Waihou",
+					type: "ACSTN",
+					gridZone: 4,
+					island: "north",
+				},
+			],
+		);
 		const result = await runCapacityJob(env, new Date("2026-11-22T18:00:00Z"));
 
 		expect(result.farmsNotInEmi).toEqual([]);
@@ -188,7 +242,15 @@ describe("runCapacityJob", () => {
 			"",
 		].join("\r\n");
 		mockSources(csv, generators, [
-			{ long: 175.47, lat: -37.88, siteId: "CBG", description: "Cambridge", type: "ACSTN", gridZone: 4, island: "north" },
+			{
+				long: 175.47,
+				lat: -37.88,
+				siteId: "CBG",
+				description: "Cambridge",
+				type: "ACSTN",
+				gridZone: 4,
+				island: "north",
+			},
 		]);
 		await runCapacityJob(env, now);
 

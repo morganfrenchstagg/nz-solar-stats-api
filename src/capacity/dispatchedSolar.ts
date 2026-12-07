@@ -69,9 +69,7 @@ export function findCapacitySteps(rows: EmiSolarRow[]): CapacityStep[] {
 	for (const drop of changes.filter((change) => change.mw < 0)) {
 		if (!followMove(drop, steps)) followRemoval(drop, steps);
 	}
-	return steps
-		.map(({ icpsMoved, ...step }) => step)
-		.sort((a, b) => a.monthEnd.localeCompare(b.monthEnd));
+	return steps.map(({ icpsMoved, ...step }) => step).sort((a, b) => a.monthEnd.localeCompare(b.monthEnd));
 }
 
 // Farm-sized changes in each NSP's capacity, oldest first.
@@ -90,8 +88,7 @@ function farmSizedChanges(rows: EmiSolarRow[]): CapacityChange[] {
 			if (row.monthEnd !== firstMonthEnd) {
 				const typicalKw = median(rooftopKw.slice(-12)) ?? DEFAULT_ROOFTOP_KW;
 				const icpsAdded = row.icpCount - previous.icpCount;
-				const mw =
-					row.capacityMw - previous.capacityMw - (icpsAdded * typicalKw) / 1000;
+				const mw = row.capacityMw - previous.capacityMw - (icpsAdded * typicalKw) / 1000;
 				if (Math.abs(mw) >= MIN_STEP_MW) {
 					const icpsMoved = icpsAdded - row.newInstallCount;
 					changes.push({ nsp: row.nsp, monthEnd: row.monthEnd, mw: round(mw), icpsMoved });
@@ -188,32 +185,20 @@ export function stepParts(step: CapacityStep): CapacityStep[] {
 // month end. Farms connected straight to the grid have no NSP in EMI, so only
 // get the steps at their GXP around when they're commissioned (see
 // COMMISSIONING_MONTHS).
-export function attributeStepsToFarms(
-	steps: CapacityStep[],
-	farms: SolarFarm[],
-	latestMonthEnd: string,
-): FarmStep[] {
+export function attributeStepsToFarms(steps: CapacityStep[], farms: SolarFarm[], latestMonthEnd: string): FarmStep[] {
 	const unclaimed = [...steps].sort((a, b) => a.monthEnd.localeCompare(b.monthEnd));
 	const claimed: FarmStep[] = [];
 
 	// Oldest first, so a farm can't take the steps of a newer one at its GXP.
-	const byCommissioning = [...farms].sort((a, b) =>
-		(a.commissioned ?? "9999").localeCompare(b.commissioned ?? "9999"),
-	);
+	const byCommissioning = [...farms].sort((a, b) => (a.commissioned ?? "9999").localeCompare(b.commissioned ?? "9999"));
 	for (const farm of byCommissioning) {
 		const gxp = farm.node.slice(0, 3);
-		const earliest = farm.commissioned
-			? monthIndex(farm.commissioned) - LEAD_MONTHS
-			: -Infinity;
-		const candidates = unclaimed.filter(
-			(step) => step.nsp.startsWith(gxp) && monthIndex(step.monthEnd) >= earliest,
-		);
+		const earliest = farm.commissioned ? monthIndex(farm.commissioned) - LEAD_MONTHS : -Infinity;
+		const candidates = unclaimed.filter((step) => step.nsp.startsWith(gxp) && monthIndex(step.monthEnd) >= earliest);
 
 		const min = farm.capacityMw * MIN_MATCH;
 		const max = farm.capacityMw * MAX_MATCH;
-		const first = candidates.find(
-			(step) => step.mw >= farm.capacityMw * MIN_FIRST_STAGE && step.mw <= max,
-		);
+		const first = candidates.find((step) => step.mw >= farm.capacityMw * MIN_FIRST_STAGE && step.mw <= max);
 		if (!first) {
 			for (const step of commissioningSteps(farm, candidates, latestMonthEnd)) {
 				unclaimed.splice(unclaimed.indexOf(step), 1);
@@ -246,11 +231,7 @@ export function attributeStepsToFarms(
 
 // Steps from a little before a farm was commissioned to the month after, up to
 // its capacity.
-function commissioningSteps(
-	farm: SolarFarm,
-	steps: CapacityStep[],
-	latestMonthEnd: string,
-): CapacityStep[] {
+function commissioningSteps(farm: SolarFarm, steps: CapacityStep[], latestMonthEnd: string): CapacityStep[] {
 	const commissioned = monthIndex(farm.commissioned ?? latestMonthEnd);
 	const claimed: CapacityStep[] = [];
 	let total = 0;
@@ -271,9 +252,7 @@ function groupByNsp(rows: EmiSolarRow[]): EmiSolarRow[][] {
 		series.push(row);
 		byNsp.set(row.nsp, series);
 	}
-	return [...byNsp.values()].map((series) =>
-		series.sort((a, b) => a.monthEnd.localeCompare(b.monthEnd)),
-	);
+	return [...byNsp.values()].map((series) => series.sort((a, b) => a.monthEnd.localeCompare(b.monthEnd)));
 }
 
 // Months since year 0 for an ISO date, so months can be subtracted.

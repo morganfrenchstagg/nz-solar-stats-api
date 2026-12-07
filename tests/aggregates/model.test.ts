@@ -44,10 +44,12 @@ describe("referenceDay", () => {
 
 		// Himawari's scans are read at every pixel each GXP's people are in; for
 		// Open-Meteo, Islington is big enough for five, Blenheim isn't.
-		expect(locations.map((location) => [location.id, location.pixels.length, location.openMeteoPixels.length])).toEqual([
-			["ISL", gxpLocations.gxps.ISL.pixels.length, 5],
-			["BLN", gxpLocations.gxps.BLN.pixels.length, 1],
-		]);
+		expect(locations.map((location) => [location.id, location.pixels.length, location.openMeteoPixels.length])).toEqual(
+			[
+				["ISL", gxpLocations.gxps.ISL.pixels.length, 5],
+				["BLN", gxpLocations.gxps.BLN.pixels.length, 1],
+			],
+		);
 		expect(estimate.gxps.map((gxp) => [gxp.gxp, gxp.farmMw])).toEqual([
 			["ISL", 5],
 			["BLN", 0],

@@ -44,7 +44,11 @@ describe("weatherPoints", () => {
 	const location = {
 		population: 35851,
 		centre: [-40.58, 175.29],
-		pixels: [[-40.625, 175.275, 0.46], [-40.475, 175.275, 0.09], [-40.625, 175.325, 0.08]],
+		pixels: [
+			[-40.625, 175.275, 0.46],
+			[-40.475, 175.275, 0.09],
+			[-40.625, 175.325, 0.08],
+		],
 	};
 
 	const pixels = [
@@ -85,11 +89,24 @@ describe("weatherPoints", () => {
 
 describe("averagePixels", () => {
 	it("averages the pixels with readings", () => {
-		expect(averagePixels([[100, null, null], [300, 200, null]])).toEqual([200, 200, null]);
+		expect(
+			averagePixels([
+				[100, null, null],
+				[300, 200, null],
+			]),
+		).toEqual([200, 200, null]);
 	});
 
 	it("weights pixels by their share of the people", () => {
-		expect(averagePixels([[100, 100], [400, null]], [3, 1])).toEqual([175, 100]);
+		expect(
+			averagePixels(
+				[
+					[100, 100],
+					[400, null],
+				],
+				[3, 1],
+			),
+		).toEqual([175, 100]);
 	});
 });
 
@@ -106,7 +123,15 @@ describe("smoothReadings", () => {
 	});
 
 	it("keeps missing readings missing and skips them in the average", () => {
-		expect(smoothReadings(times, [300, null, 300, 300, 300, null, null])).toEqual([300, null, 300, 300, 300, null, null]);
+		expect(smoothReadings(times, [300, null, 300, 300, 300, null, null])).toEqual([
+			300,
+			null,
+			300,
+			300,
+			300,
+			null,
+			null,
+		]);
 	});
 
 	it("averages the latest reading with earlier ones only", () => {
@@ -164,7 +189,7 @@ describe("blendIrradiance", () => {
 
 	it("follows the satellite up to its latest reading, interpolating to the forecast's instants", () => {
 		// Readings for the first hour, rising 10 W/m² a minute, then nothing yet.
-		const satellite = satelliteTimes.map((time) => (time <= 60 * MINUTE ? time / MINUTE * 10 : null));
+		const satellite = satelliteTimes.map((time) => (time <= 60 * MINUTE ? (time / MINUTE) * 10 : null));
 		const { irradianceWm2, observedUntil } = blendIrradiance(satelliteTimes, satellite, forecastTimes, flatForecast);
 
 		expect(observedUntil).toBe(60 * MINUTE);

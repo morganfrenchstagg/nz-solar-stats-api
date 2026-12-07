@@ -52,14 +52,20 @@ describe("planeOfArrayWm2", () => {
 		const overcast = { ghiWm2: 200, dniWm2: 0, dhiWm2: 200 };
 		const north = planeOfArrayWm2(overcast, noon, { tiltDeg: 20, azimuthDeg: 0 });
 		// The sky it sees, plus a little off the ground.
-		expect(north).toBeCloseTo(200 * ((1 + Math.cos(Math.PI / 9)) / 2) + 200 * 0.2 * ((1 - Math.cos(Math.PI / 9)) / 2), 6);
+		expect(north).toBeCloseTo(
+			200 * ((1 + Math.cos(Math.PI / 9)) / 2) + 200 * 0.2 * ((1 - Math.cos(Math.PI / 9)) / 2),
+			6,
+		);
 		expect(planeOfArrayWm2(overcast, noon, { tiltDeg: 20, azimuthDeg: 270 })).toBeCloseTo(north, 6);
 	});
 
 	it("lets only `beamShare` of the direct sun and the light around it reach the panels", () => {
 		const facing = { tiltDeg: 20, azimuthDeg: 90 };
 		const overcast = { ghiWm2: 200, dniWm2: 0, dhiWm2: 200 };
-		expect(planeOfArrayWm2(overcast, morning, facing, { beamShare: 0 })).toBeCloseTo(planeOfArrayWm2(overcast, morning, facing), 6);
+		expect(planeOfArrayWm2(overcast, morning, facing, { beamShare: 0 })).toBeCloseTo(
+			planeOfArrayWm2(overcast, morning, facing),
+			6,
+		);
 		const all = planeOfArrayWm2(clear(morning), morning, facing);
 		const none = planeOfArrayWm2(clear(morning), morning, facing, { beamShare: 0 });
 		expect(none).toBeLessThan(all / 2);
@@ -69,7 +75,8 @@ describe("planeOfArrayWm2", () => {
 	it("with an angular loss, loses little of light square on and much of light at a slant", () => {
 		const sky = clear(noon);
 		const flat = { tiltDeg: 0, azimuthDeg: 0 };
-		const ratio = (sun: typeof noon) => planeOfArrayWm2(clear(sun), sun, flat, { angularLoss: 0.16 }) / planeOfArrayWm2(clear(sun), sun, flat);
+		const ratio = (sun: typeof noon) =>
+			planeOfArrayWm2(clear(sun), sun, flat, { angularLoss: 0.16 }) / planeOfArrayWm2(clear(sun), sun, flat);
 		expect(planeOfArrayWm2(sky, noon, flat, { angularLoss: 0.16 })).toBeLessThan(sky.ghiWm2);
 		expect(ratio(noon)).toBeGreaterThan(0.94);
 		expect(ratio(morning)).toBeLessThan(ratio(noon));

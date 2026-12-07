@@ -79,9 +79,7 @@ export class PvOutput {
 	}
 
 	async search(lat: number, long: number, radiusKm: number, seenDays: number): Promise<SearchResult[]> {
-		return parseSearch(
-			await this.get("search", { q: `${radiusKm}km`, ll: `${lat},${long}`, seen: String(seenDays) }),
-		);
+		return parseSearch(await this.get("search", { q: `${radiusKm}km`, ll: `${lat},${long}`, seen: String(seenDays) }));
 	}
 
 	async system(systemId: string): Promise<SystemInfo> {
@@ -157,9 +155,7 @@ export function parseSearch(body: string): SearchResult[] {
 			const [distance, lat, long] = fields.slice(-3);
 			const left = fields.slice(0, -3);
 			const isWhole = (value: string | undefined) => value !== undefined && /^\d+$/.test(value);
-			const at = left.findIndex(
-				(field, i) => i > 0 && isWhole(field) && isWhole(left[i + 3]) && isWhole(left[i + 5]),
-			);
+			const at = left.findIndex((field, i) => i > 0 && isWhole(field) && isWhole(left[i + 3]) && isWhole(left[i + 5]));
 			if (at === -1) throw new Error(`Unrecognised PVOutput search result: ${line}`);
 			return {
 				systemId: left[at + 5],
@@ -206,7 +202,8 @@ export function parseSystem(body: string): SystemInfo {
 // ;-separated statuses of: date,time,energy Wh,efficiency,power W,average
 // power W,normalised,consumption Wh,consumption W,temperature,voltage.
 export function parseStatus(body: string): Status[] {
-	const number = (value: string | undefined) => (value === undefined || value === "NaN" || value === "" ? null : Number(value));
+	const number = (value: string | undefined) =>
+		value === undefined || value === "NaN" || value === "" ? null : Number(value);
 	return body
 		.split(";")
 		.map((status) => status.trim())

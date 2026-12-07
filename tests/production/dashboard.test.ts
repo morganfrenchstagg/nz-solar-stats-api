@@ -33,7 +33,10 @@ function fakeDashboard() {
 				if (packet.startsWith("42")) {
 					const [, id] = JSON.parse(packet.slice(2));
 					loaded.push(id);
-					const spanMs = Number(CHARTS[id as keyof typeof CHARTS].removeOlder) * Number(CHARTS[id as keyof typeof CHARTS].removeOlderUnit) * 1000;
+					const spanMs =
+						Number(CHARTS[id as keyof typeof CHARTS].removeOlder) *
+						Number(CHARTS[id as keyof typeof CHARTS].removeOlderUnit) *
+						1000;
 					const messages = Array.from({ length: spanMs / (2 * MINUTE) }, (_, i) => {
 						const x = NOW.getTime() - spanMs + (i + 1) * 2 * MINUTE;
 						return { topic: "RSL/MW", payload: i / 10, _datapoint: { category: "RSL/MW", x, y: i / 10 } };

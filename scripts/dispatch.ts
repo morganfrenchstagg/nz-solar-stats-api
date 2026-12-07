@@ -84,7 +84,17 @@ export interface Slope {
 // The least-squares slope of y on x, with a level for each group and the
 // given control columns, all fitted together. The controls may overlap with
 // the groups or each other: the parts that add nothing are dropped.
-export function fitSlope({ y, x, groups, controls }: { y: number[]; x: number[]; groups: number[]; controls: number[][] }): Slope {
+export function fitSlope({
+	y,
+	x,
+	groups,
+	controls,
+}: {
+	y: number[];
+	x: number[];
+	groups: number[];
+	controls: number[][];
+}): Slope {
 	// A level for each group: take each group's mean out of everything.
 	const withinGroups = (values: ArrayLike<number>) => {
 		const sums = new Map<number, [number, number]>();

@@ -35,7 +35,6 @@ import gxpLocations from "../src/production/gxpLocations.json" with { type: "jso
 import { encodeScan, type PixelIndex, scanFile } from "./himawari.ts";
 
 const BUCKET_URL = "https://noaa-himawari9.s3.amazonaws.com/AHI-L1b-FLDK";
-const SCAN_MS = 10 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // As the Himawari job decides a scan is worth reading (see ingest.ts).
 const NZ_EXTREMES = [
@@ -60,7 +59,9 @@ const window = Number(option("window", "15"));
 const margin = Number(option("margin", "6"));
 const sitesFile = option("sites", "");
 if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from || every % 10 !== 0) {
-	console.error("Usage: npm run himawari-scans -- --from YYYY-MM-DD [--to YYYY-MM-DD] [--every minutes] [--cache dir] [--concurrency n] [--sites file]");
+	console.error(
+		"Usage: npm run himawari-scans -- --from YYYY-MM-DD [--to YYYY-MM-DD] [--every minutes] [--cache dir] [--concurrency n] [--sites file]",
+	);
 	process.exit(1);
 }
 
@@ -101,7 +102,9 @@ function bunzip2(bytes: Uint8Array): Promise<Uint8Array> {
 		const chunks: Buffer[] = [];
 		child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
 		child.on("error", reject);
-		child.on("close", (code) => (code === 0 ? resolve(new Uint8Array(Buffer.concat(chunks))) : reject(new Error(`bunzip2 exited ${code}`))));
+		child.on("close", (code) =>
+			code === 0 ? resolve(new Uint8Array(Buffer.concat(chunks))) : reject(new Error(`bunzip2 exited ${code}`)),
+		);
 		child.stdin.end(bytes);
 	});
 }
@@ -113,7 +116,9 @@ async function pixelIndex(segment: Segment): Promise<PixelIndex> {
 		units: { name: string; node: string; capacity: number; fuelCode: string }[];
 	}[];
 	const sites = generators.flatMap((generator) =>
-		generator.units.filter((unit) => unit.fuelCode === "SOL").map((unit) => ({ name: unit.name, node: unit.node, capacity: unit.capacity, ...generator.location })),
+		generator.units
+			.filter((unit) => unit.fuelCode === "SOL")
+			.map((unit) => ({ name: unit.name, node: unit.node, capacity: unit.capacity, ...generator.location })),
 	);
 	const keep = new Set<number>();
 	const add = (fromRow: number, toRow: number, fromColumn: number, toColumn: number) => {
@@ -124,9 +129,9 @@ async function pixelIndex(segment: Segment): Promise<PixelIndex> {
 		}
 	};
 	const roofs = sitesFile
-		? (JSON.parse(readFileSync(sitesFile, "utf8")) as { systemId?: string; name?: string; lat: number; long: number }[]).map(
-				(site) => ({ name: String(site.systemId ?? site.name), lat: site.lat, long: site.long }),
-			)
+		? (
+				JSON.parse(readFileSync(sitesFile, "utf8")) as { systemId?: string; name?: string; lat: number; long: number }[]
+			).map((site) => ({ name: String(site.systemId ?? site.name), lat: site.lat, long: site.long }))
 		: [];
 	for (const site of [...sites, ...roofs]) {
 		const { line, column } = lineColumn(segment, site.lat, site.long);
@@ -139,7 +144,12 @@ async function pixelIndex(segment: Segment): Promise<PixelIndex> {
 			if (box.length === 0) continue;
 			const rows = box.map((position) => Math.floor(position / segment.columns));
 			const columns = box.map((position) => position % segment.columns);
-			add(Math.min(...rows) - margin, Math.max(...rows) + margin, Math.min(...columns) - margin, Math.max(...columns) + margin);
+			add(
+				Math.min(...rows) - margin,
+				Math.max(...rows) + margin,
+				Math.min(...columns) - margin,
+				Math.max(...columns) + margin,
+			);
 		}
 	}
 	const { columns, lines, firstLine, subLongitude, columnFactor, lineFactor, columnOffset, lineOffset } = segment;
@@ -152,7 +162,11 @@ async function pixelIndex(segment: Segment): Promise<PixelIndex> {
 }
 
 const scans: number[] = [];
-for (let scan = Date.parse(`${from}T00:00:00Z`); scan < Date.parse(`${to}T00:00:00Z`) + DAY_MS; scan += every * 60 * 1000) {
+for (
+	let scan = Date.parse(`${from}T00:00:00Z`);
+	scan < Date.parse(`${to}T00:00:00Z`) + DAY_MS;
+	scan += every * 60 * 1000
+) {
 	if (isDaylight(scan) && !existsSync(scanPath(scan))) scans.push(scan);
 }
 const indexPath = join(cache, "pixels.json");
@@ -180,10 +194,16 @@ async function keep(scan: number): Promise<void> {
 		index = await pixelIndex(segment);
 		mkdirSync(cache, { recursive: true });
 		writeFileSync(indexPath, JSON.stringify(index));
-		console.log(`Keeping ${index.positions.length} pixels around ${index.sites.length} farms, ${index.roofs?.length ?? 0} other sites and every GXP`);
+		console.log(
+			`Keeping ${index.positions.length} pixels around ${index.sites.length} farms, ${index.roofs?.length ?? 0} other sites and every GXP`,
+		);
 	}
 	const { projection } = index;
-	if (segment.columns !== projection.columns || segment.columnOffset !== projection.columnOffset || segment.lineOffset !== projection.lineOffset) {
+	if (
+		segment.columns !== projection.columns ||
+		segment.columnOffset !== projection.columnOffset ||
+		segment.lineOffset !== projection.lineOffset
+	) {
 		throw new Error(`The projection changed at ${new Date(scan).toISOString()}`);
 	}
 	const path = scanPath(scan);
@@ -193,7 +213,9 @@ async function keep(scan: number): Promise<void> {
 	done++;
 	if (done % 50 === 0) {
 		const seconds = (Date.now() - started) / 1000;
-		console.log(`${done}/${scans.length} (${missing} missing), ${(bytesFetched / 1e6 / seconds).toFixed(1)} MB/s, ${new Date(scan).toISOString()}`);
+		console.log(
+			`${done}/${scans.length} (${missing} missing), ${(bytesFetched / 1e6 / seconds).toFixed(1)} MB/s, ${new Date(scan).toISOString()}`,
+		);
 	}
 }
 
@@ -203,4 +225,6 @@ async function worker() {
 // The first scan read sets the pixels, so until there's one it goes alone.
 while (!index && queue.length > 0) await keep(queue.shift()!);
 await Promise.all(Array.from({ length: concurrency }, worker));
-console.log(`Kept ${done} scans; ${missing} weren't in the bucket. ${(bytesFetched / 1e9).toFixed(1)} GB in ${((Date.now() - started) / 60000).toFixed(1)} min`);
+console.log(
+	`Kept ${done} scans; ${missing} weren't in the bucket. ${(bytesFetched / 1e9).toFixed(1)} GB in ${((Date.now() - started) / 60000).toFixed(1)} min`,
+);

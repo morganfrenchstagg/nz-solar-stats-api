@@ -132,7 +132,9 @@ export function meanOfModels(series: Record<string, (number | null)[]>, variable
 	const models = Object.entries(FORECAST_MODELS)
 		.map(([model, level]) => [series[`${variable}_${model}`], level] as const)
 		.filter((entry): entry is readonly [number[], number] => complete(entry[0]));
-	return models[0][0].map((_, i) => models.reduce((total, [values, level]) => total + values[i] / level, 0) / models.length);
+	return models[0][0].map(
+		(_, i) => models.reduce((total, [values, level]) => total + values[i] / level, 0) / models.length,
+	);
 }
 
 export function pixelsAround(lat: number, long: number): { lat: number; long: number }[] {
@@ -141,10 +143,7 @@ export function pixelsAround(lat: number, long: number): { lat: number; long: nu
 
 // The weighted mean of the pixels with a reading at each instant, or null if
 // none has one. Two points in the same pixel just give it both their weights.
-export function averagePixels(
-	pixels: (number | null)[][],
-	weights: number[] = pixels.map(() => 1),
-): (number | null)[] {
+export function averagePixels(pixels: (number | null)[][], weights: number[] = pixels.map(() => 1)): (number | null)[] {
 	return pixels[0].map((_, i) => {
 		let total = 0;
 		let weight = 0;

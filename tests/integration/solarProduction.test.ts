@@ -72,7 +72,10 @@ describe("GET /solar-production[/{date}]", () => {
 	});
 
 	it("serves yesterday as the production job last stored it, or failing that the aggregate job", async () => {
-		await env.DATASET.put(tenMinuteKey("2026-10-25"), JSON.stringify({ ...estimateFor("2026-10-25"), time: NOW - 1000 }));
+		await env.DATASET.put(
+			tenMinuteKey("2026-10-25"),
+			JSON.stringify({ ...estimateFor("2026-10-25"), time: NOW - 1000 }),
+		);
 		expect((await getProduction("/yesterday")).body.result).toEqual(estimateFor("2026-10-25"));
 
 		await env.DATASET.delete(estimateKey("2026-10-25"));
