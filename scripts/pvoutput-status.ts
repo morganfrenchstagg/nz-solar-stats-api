@@ -52,9 +52,11 @@ if (!apiKey || !ownSystemId) {
 }
 const client = new PvOutput(apiKey, ownSystemId);
 
-// Runs a request, waiting out the hourly limit whenever it's spent.
+// Runs a request, waiting out the hourly limit whenever it's spent, and
+// trying again a few times when the connection drops (PVOutput sometimes
+// resets it, and a long fetch outlives a laptop's sleep).
 async function withinLimit<T>(request: () => Promise<T>): Promise<T> {
-	for (;;) {
+	for (let dropped = 0; ; ) {
 		try {
 			const result = await request();
 			if (client.remaining !== null && client.remaining <= 1) await waitForReset();
@@ -62,6 +64,11 @@ async function withinLimit<T>(request: () => Promise<T>): Promise<T> {
 		} catch (error) {
 			if (error instanceof PvOutputError && error.rateLimited) {
 				await waitForReset();
+				continue;
+			}
+			if (error instanceof TypeError && error.message === "fetch failed" && ++dropped < 5) {
+				console.log(`${new Date().toISOString()} connection failed (${(error.cause as Error | undefined)?.message}); trying again`);
+				await new Promise((resolve) => setTimeout(resolve, 30_000 * dropped));
 				continue;
 			}
 			throw error;
