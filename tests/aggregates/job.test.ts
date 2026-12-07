@@ -10,9 +10,9 @@ import { FORECAST_MODELS, SKY_FACTORS } from "../../src/production/blend";
 import { ROOFTOP, round } from "../../src/production/estimate";
 import type { HttpRequest } from "../../src/production/dashboard";
 import { estimateKey, runProductionJob } from "../../src/production/job";
-import { gxpWeatherPoints } from "../../src/production/locations";
 import { RANUI, storeRanuiReadings } from "../../src/production/ranui";
-import { himawariPixels, nzDate } from "../../src/production/weather";
+import { nzDate } from "../../src/nzTime";
+import { gxpWeatherPoints, pixelsKey } from "../../src/weatherPoints";
 
 // 2pm on Monday 26 October in NZ. ERA5 is five days behind, so the archive
 // is asked for days up to the 20th.
@@ -346,7 +346,7 @@ describe("runWeatherArchiveJob", () => {
 			times.push(time);
 		}
 		const readings = (gxp: string, substation: { lat: number; long: number }, value: number) => ({
-			pixels: himawariPixels({ id: gxp, ...gxpWeatherPoints(gxp, substation, Infinity) }),
+			pixels: pixelsKey(gxpWeatherPoints(gxp, substation).pixels),
 			ghi: times.map(() => value),
 			dni: times.map(() => 0),
 			dhi: times.map(() => value),

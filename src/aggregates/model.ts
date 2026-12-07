@@ -1,4 +1,4 @@
-import gxpLocations from "../production/gxpLocations.json";
+import gxpLocations from "../gxpLocations.json";
 import { type GxpCapacityMonth, gxpCapacities, productionEstimate, weatherLocation } from "../production/job";
 import { blendWeather, CACHE_FORMAT, type Forecast, type SatelliteDay } from "../production/weather";
 import { dailyEnergy } from "./energy";

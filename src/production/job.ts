@@ -1,9 +1,11 @@
 import { capacityAt, type CapacityMonth } from "./capacity";
 import { dashboardReadings, type HttpRequest, socketHttp } from "./dashboard";
+import { openMeteoPixels } from "./blend";
 import { estimateProduction, type MeteredFarm, round } from "./estimate";
-import { gxpWeatherPoints, POPULATION_SOURCE } from "./locations";
 import { latestRanuiReading, RANUI, ranuiFarm, ranuiReadingsOn, storeRanuiReadings } from "./ranui";
-import { ARCHIVE_MODEL, type DayWeather, getWeather, nzDate, previousDate, type WeatherLocation } from "./weather";
+import { ARCHIVE_MODEL, type DayWeather, getWeather, type WeatherLocation } from "./weather";
+import { nzDate, previousDate } from "../nzTime";
+import { gxpWeatherPoints, POPULATION_SOURCE } from "../weatherPoints";
 
 // No GXP had solar by the date, or the capacity job hasn't run yet.
 export class NoCapacityError extends Error {}
@@ -148,7 +150,8 @@ export function gxpCapacities(months: GxpCapacityMonth[], farmMw: Map<string, nu
 
 // Where a GXP's weather is taken.
 export function weatherLocation({ gxp, lat, long, distributedMw }: GxpCapacities["gxps"][number]): WeatherLocation {
-	return { id: gxp, ...gxpWeatherPoints(gxp, { lat, long }, distributedMw) };
+	const points = gxpWeatherPoints(gxp, { lat, long });
+	return { id: gxp, ...points, openMeteoPixels: openMeteoPixels(points.pixels, distributedMw) };
 }
 
 // The estimate as stored and served: each GXP's output through the day, and

@@ -3,10 +3,10 @@ import {
 	cachedWeather,
 	fetchArchiveWeather,
 	himawariSatellite,
-	nzDate,
 	preferredArchiveWeather,
 	satelliteIsComplete,
 } from "../production/weather";
+import { nzDate } from "../nzTime";
 import { CapacityHistory } from "./capacities";
 import { addDays, datesBetween } from "./periods";
 import { archivedWeatherKey } from "./store";

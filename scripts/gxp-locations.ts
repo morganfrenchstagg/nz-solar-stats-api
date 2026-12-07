@@ -9,7 +9,7 @@
 // subantarctic islands, are off the national grid and left out. For each GXP
 // this writes the population-weighted centre and the most-populated
 // satellite pixels that hold most of its people (with their share of them) to
-// src/production/gxpLocations.json. Rerun it when GXPs change.
+// src/gxpLocations.json. Rerun it when GXPs change.
 //
 // Options: --api <url> for the GXP list (default http://localhost:8787, the
 // dev server) and --kontur <file> for a local copy of the GeoPackage, which is
@@ -24,7 +24,7 @@ import { gunzipSync } from "node:zlib";
 
 const KONTUR_URL =
 	"https://geodata-eu-central-1-kontur-public.s3.amazonaws.com/kontur_datasets/kontur_population_NZ_20231101.gpkg.gz";
-const OUT = new URL("../src/production/gxpLocations.json", import.meta.url);
+const OUT = new URL("../src/gxpLocations.json", import.meta.url);
 // Himawari's grid: population is binned into satellite pixels this size.
 const PIXEL_DEGREES = 0.05;
 // Each GXP's pixels: its most-populated, until they hold this share of its

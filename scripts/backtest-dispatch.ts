@@ -33,8 +33,8 @@
 // Open-Meteo's forecast API, which the weather and temperatures come from, only
 // goes back about three months.
 import { writeFileSync } from "node:fs";
-import type { GxpLocation } from "../src/production/blend.ts";
-import gxpLocations from "../src/production/gxpLocations.json" with { type: "json" };
+import type { GxpLocation } from "../src/weatherPoints.ts";
+import gxpLocations from "../src/gxpLocations.json" with { type: "json" };
 import {
 	averageMw,
 	DISPATCH_URL,

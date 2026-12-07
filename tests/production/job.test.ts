@@ -1,13 +1,14 @@
 import { createExecutionContext, createScheduledController, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/index";
-import gxpLocations from "../../src/production/gxpLocations.json";
+import gxpLocations from "../../src/gxpLocations.json";
 import { type HimawariState, type IrradianceDay, irradianceKey, STATE_KEY, writeJson } from "../../src/himawari/store";
 import { FORECAST_MODELS, SKY_FACTORS } from "../../src/production/blend";
 import { estimateDay, estimateKey, NoCapacityError, runProductionJob } from "../../src/production/job";
-import { gxpWeatherPoints } from "../../src/production/locations";
 import { CRONS } from "../../src/schedule";
-import { himawariPixels, nzDate, WeatherFetchError, WeatherUnavailableError } from "../../src/production/weather";
+import { WeatherFetchError, WeatherUnavailableError } from "../../src/production/weather";
+import { nzDate } from "../../src/nzTime";
+import { gxpWeatherPoints, pixelsKey } from "../../src/weatherPoints";
 
 const ISLINGTON_LAT = -43.5;
 // 2pm on Monday 26 October in NZ.
@@ -508,7 +509,7 @@ describe("estimateDay", () => {
 		for (let time = Date.parse("2026-10-25T11:00:00Z"); time <= NOW - 30 * MINUTE; time += 10 * MINUTE)
 			times.push(time);
 		const readings = (gxp: string, substation: { lat: number; long: number }, value: number) => ({
-			pixels: himawariPixels({ id: gxp, ...gxpWeatherPoints(gxp, substation, Infinity) }),
+			pixels: pixelsKey(gxpWeatherPoints(gxp, substation).pixels),
 			ghi: times.map(() => value),
 			dni: times.map(() => 0),
 			dhi: times.map(() => value),

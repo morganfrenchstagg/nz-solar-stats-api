@@ -8,8 +8,6 @@ import {
 	smoothReadings,
 	stepsThrough,
 	TEMPERATURE_MODEL,
-	type Pixel,
-	type WeatherPoints,
 } from "./blend";
 import { BACKGROUND_DAYS, sunGeometry } from "../himawari/retrieval";
 import {
@@ -20,6 +18,8 @@ import {
 	readJson,
 	STATE_KEY,
 } from "../himawari/store";
+import { daySteps, nzDate, previousDate } from "../nzTime";
+import { type Pixel, pixelsKey, pointKey, type WeatherPoints } from "../weatherPoints";
 
 const OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast";
 const OPEN_METEO_SATELLITE_URL = "https://satellite-api.open-meteo.com/v1/archive";
@@ -82,9 +82,12 @@ export class WeatherUnavailableError extends Error {}
 export class WeatherFetchError extends Error {}
 const NO_READINGS = "every reading was empty";
 
-// A GXP and the points its weather is taken at (see gxpWeatherPoints).
+// A GXP and the points its weather is taken at (see gxpWeatherPoints), with
+// the few of its pixels Open-Meteo is asked for (see openMeteoPixels in
+// blend.ts).
 export interface WeatherLocation extends WeatherPoints {
 	id: string;
+	openMeteoPixels: Pixel[];
 }
 
 type Component = (typeof COMPONENTS)[number];
@@ -149,12 +152,6 @@ interface OpenMeteoArchive {
 	hourly: OpenMeteoSeries;
 }
 
-const NZ_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Pacific/Auckland" });
-
-export function nzDate(instant: Date): string {
-	return NZ_DATE.format(instant);
-}
-
 function nzHour(instant: Date): number {
 	const parts = new Intl.DateTimeFormat("en-NZ", {
 		timeZone: "Pacific/Auckland",
@@ -162,13 +159,6 @@ function nzHour(instant: Date): number {
 		hourCycle: "h23",
 	}).formatToParts(instant);
 	return Number(parts.find((part) => part.type === "hour")!.value);
-}
-
-// The calendar day before a YYYY-MM-DD date.
-export function previousDate(date: string): string {
-	const day = new Date(`${date}T00:00:00Z`);
-	day.setUTCDate(day.getUTCDate() - 1);
-	return day.toISOString().slice(0, 10);
 }
 
 // The day's weather, with satellite irradiance for whatever has already
@@ -663,7 +653,7 @@ async function fetchSatelliteReadings(
 	// Neighbouring GXPs' people can share a pixel, which is only asked for once.
 	const pixels = [
 		...new Map(
-			locations.flatMap((location) => location.openMeteoPixels.map((pixel) => [point(pixel), pixel] as const)),
+			locations.flatMap((location) => location.openMeteoPixels.map((pixel) => [pointKey(pixel), pixel] as const)),
 		).values(),
 	];
 	const readings: OpenMeteoSatellite[] = [];
@@ -688,7 +678,7 @@ async function fetchSatelliteReadings(
 	return {
 		times,
 		dates: times.map((time) => nzDate(new Date(time))),
-		pixels: new Map(pixels.map((pixel, i) => [point(pixel), readings[i].hourly])),
+		pixels: new Map(pixels.map((pixel, i) => [pointKey(pixel), readings[i].hourly])),
 	};
 }
 
@@ -702,7 +692,7 @@ function satelliteDay(
 	const onDay = readings.dates.map((day) => day === date);
 	const ofDay = <T>(values: T[]) => values.filter((_, i) => onDay[i]);
 	const pixelsOf = (location: WeatherLocation) =>
-		location.openMeteoPixels.map((pixel) => readings.pixels.get(point(pixel))!);
+		location.openMeteoPixels.map((pixel) => readings.pixels.get(pointKey(pixel))!);
 	const empty = locations.every((location) =>
 		pixelsOf(location).every((pixel) => ofDay(pixel[OPEN_METEO_VARIABLES.ghiWm2]).every((value) => value === null)),
 	);
@@ -785,42 +775,24 @@ export async function himawariSatellite(
 	};
 }
 
-// An NZ date's 10-minute steps, epoch ms: 144, or 138 or 150 when the clocks change.
-function daySteps(date: string): number[] {
-	const steps: number[] = [];
-	const midnightUtc = Date.parse(`${date}T00:00:00Z`);
-	for (let time = midnightUtc - 14 * 60 * 60 * 1000; time < midnightUtc + 12 * 60 * 60 * 1000; time += 10 * 60 * 1000) {
-		if (nzDate(new Date(time)) === date) steps.push(time);
-	}
-	return steps;
-}
-
 // Where a location's forecast and satellite readings are taken, as sent to
 // Open-Meteo, with each pixel's weight in the average.
 function forecastPoint({ forecast }: WeatherLocation): string {
-	return point(forecast);
+	return pointKey(forecast);
 }
 
 // Where a satellite day's readings were taken: every pixel for Himawari's
 // scans, or the few Open-Meteo is asked for.
 export function himawariPixels({ pixels }: WeatherLocation): string {
-	return pixelsTakenAt(pixels);
+	return pixelsKey(pixels);
 }
 
 function openMeteoPixels({ openMeteoPixels }: WeatherLocation): string {
-	return pixelsTakenAt(openMeteoPixels);
+	return pixelsKey(openMeteoPixels);
 }
 
 function satelliteTakenAt(satellite: SatelliteDay, locations: WeatherLocation[]): boolean {
 	return takenAt(satellite.pixels, locations, satellite.himawari === undefined ? openMeteoPixels : himawariPixels);
-}
-
-function pixelsTakenAt(pixels: Pixel[]): string {
-	return pixels.map((pixel) => `${point(pixel)},${pixel.weight}`).join(";");
-}
-
-function point({ lat, long }: { lat: number; long: number }): string {
-	return `${lat.toFixed(4)},${long.toFixed(4)}`;
 }
 
 // Whether a cached day has every location's weather, taken where it's wanted now.

@@ -15,7 +15,6 @@ import {
 	LABEL_DELAY_MS,
 	NO_READING,
 	PIXELS_KEY,
-	pixelKey,
 	readJson,
 	REFLECTANCE_SCALE,
 	REFLECTANCE_VERSION,
@@ -26,9 +25,9 @@ import {
 	writeJson,
 } from "../../src/himawari/store";
 import worker from "../../src/index";
-import { gxpWeatherPoints } from "../../src/production/locations";
-import { himawariPixels, himawariSatellite, type WeatherLocation } from "../../src/production/weather";
+import { himawariSatellite, type WeatherLocation } from "../../src/production/weather";
 import { CRONS } from "../../src/schedule";
+import { gxpWeatherPoints, pixelsKey, pointKey } from "../../src/weatherPoints";
 import {
 	CLEAR_SEGMENT_BZ2,
 	CLOUDY_SEGMENT_BZ2,
@@ -47,8 +46,9 @@ const CLOUDY = fromBase64(CLOUDY_SEGMENT_BZ2);
 const SOUTH_CLOUD = fromBase64(SOUTH_CLOUD_SEGMENT_BZ2);
 const WARM_IR = fromBase64(WARM_IR_SEGMENT_BZ2);
 const COLD_IR = fromBase64(COLD_IR_SEGMENT_BZ2);
-const ISLINGTON: WeatherLocation = { id: "ISL", ...gxpWeatherPoints("ISL", { lat: -43.55, long: 172.48 }, 100) };
-const KEYS = ISLINGTON.pixels.map(pixelKey);
+const ISLINGTON_POINTS = gxpWeatherPoints("ISL", { lat: -43.55, long: 172.48 });
+const ISLINGTON: WeatherLocation = { id: "ISL", ...ISLINGTON_POINTS, openMeteoPixels: ISLINGTON_POINTS.pixels };
+const KEYS = ISLINGTON.pixels.map(pointKey);
 
 // Serves each scan's segment 9 as `scene` has it, a file or a status, and
 // band 13's as `infrared` has it.
@@ -198,7 +198,7 @@ describe("readHimawariScans", () => {
 			"00:20",
 		]);
 		expect(Object.keys(day.gxps)).toEqual(["ISL"]);
-		expect(day.gxps.ISL.pixels).toBe(himawariPixels(ISLINGTON));
+		expect(day.gxps.ISL.pixels).toBe(pixelsKey(ISLINGTON.pixels));
 		// Too little history yet for a background.
 		expect(day.gxps.ISL.ghi.every((value) => value === null)).toBe(true);
 	});
@@ -431,7 +431,7 @@ describe("readHimawariScans", () => {
 			times: [old + LABEL_DELAY_MS],
 			observed: [old],
 			history: [2],
-			gxps: { ISL: { pixels: himawariPixels(ISLINGTON), ghi: [5], dni: [5], dhi: [5] } },
+			gxps: { ISL: { pixels: pixelsKey(ISLINGTON.pixels), ghi: [5], dni: [5], dhi: [5] } },
 		});
 		await writeJson(env.DATASET, STATE_KEY, { ...(await state())!, start: old - DAY, incomplete: [oldDate] });
 		mockBucket();
@@ -558,7 +558,7 @@ describe("himawariSatellite", () => {
 		expect(at("2026-12-02T00:10:00Z")).toBe(expectedGhi(CLEAR));
 		// Not scanned yet.
 		expect(at("2026-12-02T00:20:00Z")).toBeNull();
-		expect(day.pixels.ISL).toBe(himawariPixels(ISLINGTON));
+		expect(day.pixels.ISL).toBe(pixelsKey(ISLINGTON.pixels));
 	});
 
 	it("reads 0 at night while the backlog reads the day again", async () => {

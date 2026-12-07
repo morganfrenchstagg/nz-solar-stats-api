@@ -2,6 +2,7 @@
 // the forecast for the rest. Solar is imported by its full name so the
 // backtest scripts can run this under Node too.
 import { sunAt } from "./solar.ts";
+import type { Pixel } from "../weatherPoints.ts";
 
 // Open-Meteo's copy of JAXA's irradiance, when it stands in for Himawari's
 // scans, is asked for at a GXP's five most-populated pixels if it's at least
@@ -11,60 +12,11 @@ import { sunAt } from "./solar.ts";
 export const MULTI_PIXEL_MIN_MW = 5;
 export const OPEN_METEO_PIXELS = 5;
 
-export interface Pixel {
-	lat: number;
-	long: number;
-	weight: number;
+// The few of a GXP's pixels (most-populated first) Open-Meteo is asked for.
+export function openMeteoPixels(pixels: Pixel[], capacityMw: number): Pixel[] {
+	return pixels.slice(0, capacityMw >= MULTI_PIXEL_MIN_MW ? OPEN_METEO_PIXELS : 1);
 }
 
-// Where a GXP's customers are, from scripts/gxp-locations.ts: its population
-// centre and the most-populated pixels that hold 90% of its people, as [lat,
-// long, share of its people], most-populated first.
-export interface GxpLocation {
-	population: number;
-	centre: number[];
-	pixels: number[][];
-}
-
-export interface WeatherPoints {
-	forecast: { lat: number; long: number };
-	// Where Himawari's scans are read, each pixel weighted by its people.
-	pixels: Pixel[];
-	// The few of them Open-Meteo is asked for (see MULTI_PIXEL_MIN_MW).
-	openMeteoPixels: Pixel[];
-}
-
-// Where to take a GXP's weather: the forecast at its population centre, and
-// the satellite at the pixels its people are in, weighted by population.
-// Without a population location, at and around its substation.
-export function weatherPoints(
-	substation: { lat: number; long: number },
-	location: GxpLocation | undefined,
-	capacityMw: number,
-): WeatherPoints {
-	const openMeteoCount = capacityMw >= MULTI_PIXEL_MIN_MW ? OPEN_METEO_PIXELS : 1;
-	if (!location) {
-		const pixels = pixelsAround(substation.lat, substation.long).map((pixel) => ({ ...pixel, weight: 1 }));
-		return { forecast: substation, pixels, openMeteoPixels: pixels.slice(0, openMeteoCount) };
-	}
-	const pixels = location.pixels.map(([lat, long, weight]) => ({ lat, long, weight }));
-	return {
-		forecast: { lat: location.centre[0], long: location.centre[1] },
-		pixels,
-		openMeteoPixels: pixels.slice(0, openMeteoCount),
-	};
-}
-
-// Around a substation: its own pixel and the next one over in each direction
-// (about 5–6 km away). The satellite grid is 0.05°, so smaller offsets can
-// land two points in the same pixel.
-const PIXEL_OFFSETS: [number, number][] = [
-	[0, 0],
-	[0.05, 0],
-	[-0.05, 0],
-	[0, 0.06],
-	[0, -0.06],
-];
 // The estimate's steps: the satellite's own interval, so its readings are used
 // as they are. The forecast is hourly underneath (Open-Meteo interpolates its
 // 15-minute data outside Europe and North America) and is interpolated onto
@@ -135,10 +87,6 @@ export function meanOfModels(series: Record<string, (number | null)[]>, variable
 	return models[0][0].map(
 		(_, i) => models.reduce((total, [values, level]) => total + values[i] / level, 0) / models.length,
 	);
-}
-
-export function pixelsAround(lat: number, long: number): { lat: number; long: number }[] {
-	return PIXEL_OFFSETS.map(([dLat, dLong]) => ({ lat: lat + dLat, long: long + dLong }));
 }
 
 // The weighted mean of the pixels with a reading at each instant, or null if

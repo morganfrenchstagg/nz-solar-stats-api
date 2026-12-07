@@ -5,11 +5,11 @@ import {
 	CACHE_FORMAT,
 	cachedWeather,
 	type Forecast,
-	nzDate,
 	type SatelliteDay,
 	weatherIsFinal,
 	weatherTakenAtPoints,
 } from "../production/weather";
+import { nzDate } from "../nzTime";
 import { CapacityHistory } from "./capacities";
 import { dailyEnergy } from "./energy";
 import { hash, modelFingerprint } from "./model";

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { modelFingerprint, referenceDay } from "../../src/aggregates/model";
-import gxpLocations from "../../src/production/gxpLocations.json";
+import gxpLocations from "../../src/gxpLocations.json";
 import { SKY_FACTORS } from "../../src/production/blend";
 import { FARM, ROOFTOP } from "../../src/production/estimate";
 

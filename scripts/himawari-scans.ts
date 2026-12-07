@@ -42,7 +42,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { latLong, lineColumn, parseSegment, pixelsInBox, type Segment } from "../src/himawari/hsd.ts";
 import { BOX_HALF_DEGREES, sunGeometry } from "../src/himawari/retrieval.ts";
-import gxpLocations from "../src/production/gxpLocations.json" with { type: "json" };
+import gxpLocations from "../src/gxpLocations.json" with { type: "json" };
 import { encodeIrScan, encodeScan, type PixelIndex, scanFile } from "./himawari.ts";
 
 const BUCKET_URL = "https://noaa-himawari9.s3.amazonaws.com/AHI-L1b-FLDK";

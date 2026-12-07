@@ -159,11 +159,6 @@ export function irradianceKey(date: string): string {
 	return `himawari/irradiance/${date}.json`;
 }
 
-// A pixel as the weather code names its points.
-export function pixelKey({ lat, long }: { lat: number; long: number }): string {
-	return `${lat.toFixed(4)},${long.toFixed(4)}`;
-}
-
 export async function readJson<T>(bucket: R2Bucket, key: string): Promise<T | null> {
 	const object = await bucket.get(key);
 	return object ? object.json<T>() : null;
