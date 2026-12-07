@@ -45,9 +45,17 @@
 // whose 10-minute output correlates under 0.8 with the model are listed but
 // left out of the summary.
 //
-// After the summary, a table of output over the model (each site's model
-// scaled by its own ratio) by the satellite's clear-sky index and the sun's
-// height, over the whole range and by season, from the first height. It's
+// Misses are scored over each scan's 10 minutes, each half-hour and hour,
+// and each NZ day: the misses of each window's total, as a share of the
+// output. After the summary, sites within 20 km of each other are pooled, as
+// a GXP pools its rooftops (each site's output and model as shares of its
+// capacity, summed), and scored the same way next to the same sites one at a
+// time. What one roof misses its neighbours mostly don't, so the pooled
+// misses are nearer what a GXP's estimate misses.
+//
+// Then a table of output over the model (each site's model scaled by its
+// own ratio) by the satellite's clear-sky index and the sun's height, over
+// the whole range and by season, from the first height. It's
 // binned by the satellite's own reading, as a correction to that reading
 // would be, so it shows where to make one: where the readings come out too
 // dark or too bright, or the array model misses at that sun height.
@@ -124,7 +132,17 @@ import {
 } from "./himawari.ts";
 import type { CachedSystem } from "./pvoutput-status.ts";
 import { averageWatts, CLOCKS, parseStatus, type Status, statusIntervals } from "./pvoutput.ts";
-import { correlation, getSeries, mean, median, nzDate, nzMidnight, shiftDate } from "./shared.ts";
+import {
+	correlation,
+	getSeries,
+	mean,
+	median,
+	nearbyGroups,
+	nzDate,
+	nzMidnight,
+	shiftDate,
+	windowMiss,
+} from "./shared.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STEPS_PER_DAY = DAY_MS / SCAN_MS;
@@ -137,6 +155,12 @@ const OUTAGE_PEAK_SHARE = 0.6;
 // Roofs whose output follows the model less closely than this are left out
 // of the summary: shaded, mislocated or misdescribed.
 const MIN_ROOF_R = 0.8;
+// Sites within this of each other are pooled (see the groups after the
+// summary). One roof's hourly misses correlate 0.42 with another's within
+// 5 km, 0.19 at 5–15 km and under 0.1 further away (the year to December
+// 2026), so most of what one roof misses cancels out across a group, as it
+// does across a GXP's rooftops.
+const POOL_KM = 20;
 // Bearings for the ways PVOutput says roofs face; east–west is split evenly.
 const ROOF_AZIMUTHS: Record<string, number[]> = {
 	N: [0],
@@ -243,6 +267,15 @@ const labels = scans.map((scan) => scan + LABEL_DELAY_MS);
 const dates = labels.map(nzDate);
 
 const inRange = (k: number) => dates[k] >= from && dates[k] <= to;
+
+// The windows misses are scored over, by which each scan falls in: its own
+// 10 minutes, the half-hour and hour of its label, and its NZ date.
+const WINDOWS: { name: string; key: (k: number) => number | string }[] = [
+	{ name: "10-min", key: (k) => k },
+	{ name: "30-min", key: (k) => Math.floor(labels[k] / (30 * 60 * 1000)) },
+	{ name: "hourly", key: (k) => Math.floor(labels[k] / (60 * 60 * 1000)) },
+	{ name: "daily", key: (k) => dates[k] },
+];
 
 // A place the retrieval is tested at: a farm or a roof.
 interface Site {
@@ -667,11 +700,15 @@ const variants = [
 ];
 interface Score {
 	ratio: number;
-	tenMinuteMiss: number;
-	dailyMiss: number;
+	// Over each of WINDOWS.
+	misses: number[];
 	tenMinuteR: number;
 	dailyR: number;
 	days: Map<string, [number, number]>;
+	// The scans scored, with the output and the model (unscaled) at each.
+	rows: number[];
+	output: number[];
+	model: number[];
 }
 
 // Output and the model scaled by the site's ratio, summed by season,
@@ -743,17 +780,18 @@ for (const [f, site] of sites.entries()) {
 			day[1] += m[i];
 			days.set(dates[k], day);
 		});
-		const total = o.reduce((a, b) => a + b, 0);
 		return {
 			ratio,
-			tenMinuteMiss: o.reduce((sum, value, i) => sum + Math.abs(value - ratio * m[i]), 0) / total,
-			dailyMiss: [...days.values()].reduce((sum, [a, b]) => sum + Math.abs(a - ratio * b), 0) / total,
+			misses: WINDOWS.map((window) => windowMiss(rows.map(window.key), o, m, ratio)),
 			tenMinuteR: correlation(o, m),
 			dailyR: correlation(
 				[...days.values()].map(([a]) => a),
 				[...days.values()].map(([, b]) => b),
 			),
 			days,
+			rows,
+			output: o,
+			model: m,
 		};
 	};
 
@@ -763,7 +801,7 @@ for (const [f, site] of sites.entries()) {
 	const fitted = site.fits.map((fit) => {
 		const mw = models.get(fit.model) ?? modelOf(fit, skies[0]);
 		models.set(fit.model, mw);
-		return { fit, mw, miss: score(fit.outputMw, mw, none)?.tenMinuteMiss ?? Infinity };
+		return { fit, mw, miss: score(fit.outputMw, mw, none)?.misses[0] ?? Infinity };
 	});
 	const best = fitted.reduce((a, b) => (b.miss < a.miss ? b : a));
 	const { outputMw } = best.fit;
@@ -869,14 +907,14 @@ console.log(
 	`\n\n${withRoofs ? "Roofs" : "Farms"}, ${from} to ${to}${jaxa ? ", days JAXA has whole" : ""}. Misses are against each ${kind}'s own ratio of output to model.`,
 );
 console.log(
-	`${kind.padEnd(22)} ${(withRoofs ? "kW" : "MW").padStart(5)}  ${(withRoofs ? "facing, clock" : "layout").padEnd(14)} days left out ${variants.map((v) => `| ${v.slice(0, 26).padEnd(26)}`).join(" ")}`,
+	`${kind.padEnd(22)} ${(withRoofs ? "kW" : "MW").padStart(5)}  ${(withRoofs ? "facing, clock" : "layout").padEnd(14)} days left out  ${variants.map((v) => `| ${v.slice(0, 39).padEnd(39)}`).join("  ")}`,
 );
-console.log(`${" ".repeat(60)}${variants.map(() => "|  ratio 10-min  daily    r  ").join(" ")}`);
+const intervals = WINDOWS.map((window) => window.name.padStart(6)).join(" ");
+console.log(`${" ".repeat(60)}${variants.map(() => `|  ratio ${intervals}    r`).join("  ")}`);
+const misses = (shares: number[]) => shares.map((share) => pct(share).padStart(6)).join(" ");
 for (const r of results) {
 	const cells = r.scores.map((s) =>
-		s
-			? `| ${s.ratio.toFixed(2).padStart(6)} ${pct(s.tenMinuteMiss).padStart(6)} ${pct(s.dailyMiss).padStart(6)} ${s.tenMinuteR.toFixed(2)}`
-			: `| ${"–".padStart(26)}`,
+		s ? `| ${s.ratio.toFixed(2).padStart(6)} ${misses(s.misses)} ${s.tenMinuteR.toFixed(2)}` : `| ${"–".padStart(39)}`,
 	);
 	const size = withRoofs ? (r.site.capacity * 1000).toFixed(1) : r.site.capacity.toFixed(0);
 	console.log(
@@ -890,8 +928,9 @@ const why = withRoofs
 	: [...skip].join(", ");
 console.log(`\n${counted.length} ${kind}s${counted.length < results.length ? ` (not those marked *: ${why})` : ""}:`);
 console.log(
-	`${"".padEnd(28)}  10-min miss      daily miss       10-min r  daily r  ratio   by sky vs own ratio (${SKIES.map((s) => s.name).join(" / ")})`,
+	`${"".padEnd(28)}  ${"miss".padEnd(27)}  ${"median miss".padEnd(27)}  10-min r  daily r  ratio   by sky vs own ratio (${SKIES.map((s) => s.name).join(" / ")})`,
 );
+console.log(`${"".padEnd(28)}  ${intervals}  ${intervals}`);
 variants.forEach((variant, v) => {
 	const scored = counted.flatMap((r) => (r.scores[v] ? [{ r, s: r.scores[v]! }] : []));
 	if (scored.length === 0) return;
@@ -910,10 +949,9 @@ variants.forEach((variant, v) => {
 		return m > 0 ? (o / m).toFixed(2) : "–";
 	});
 	const of = (pick: (s: Score) => number) => scored.map(({ s }) => pick(s));
+	const byWindow = (average: (values: number[]) => number) => WINDOWS.map((_, w) => average(of((s) => s.misses[w])));
 	console.log(
-		`  ${variant.padEnd(26)}  ${pct(mean(of((s) => s.tenMinuteMiss))).padStart(6)} (med ${pct(median(of((s) => s.tenMinuteMiss))).padStart(5)})  ${pct(mean(of((s) => s.dailyMiss))).padStart(5)} (med ${pct(median(of((s) => s.dailyMiss))).padStart(5)})  ${median(
-			of((s) => s.tenMinuteR),
-		)
+		`  ${variant.padEnd(26)}  ${misses(byWindow(mean))}  ${misses(byWindow(median))}  ${median(of((s) => s.tenMinuteR))
 			.toFixed(3)
 			.padStart(8)}  ${median(of((s) => s.dailyR))
 			.toFixed(3)
@@ -927,6 +965,55 @@ console.log(
 		? "  Clocks are picked on the first height. Left out: days a roof reported under half its daylight, or next to nothing while the model had it in sun."
 		: "  Layouts are picked on the first height. Left out: days a farm peaked under 60% of its capacity while the model had it over 80%, or had too little output.",
 );
+
+// Sites near each other pooled, as a GXP pools its rooftops, so what one
+// misses that its neighbours don't cancels out. Sites scored on under a third
+// as many days as the most (a roof with a fortnight's data, say) are left
+// out, so as not to cut their groups short.
+const mostDays = maxOf(counted.map((r) => r.days));
+const poolable = counted.filter((r) => r.days >= mostDays / 3);
+const groups = nearbyGroups(
+	poolable.map((r) => r.site),
+	POOL_KM,
+).map((group) => group.map((i) => poolable[i]));
+if (groups.length > 0) {
+	const names = groups.map((group) => `${group[0].site.name.slice(0, 24)} +${group.length - 1}`).join(", ");
+	console.log(
+		`\n${groups.length} group${groups.length === 1 ? "" : "s"} of ${kind}s within ${POOL_KM} km of the first (${names}): each ${kind}'s output and its model scaled by its own ratio, as shares of its ${withRoofs ? "inverter" : "capacity"}, summed over the 10 minutes they're all scored at.`,
+	);
+	console.log(`${"".padEnd(28)}  ${"pooled".padEnd(27)}  ${"one at a time".padEnd(27)}`);
+	console.log(`${"".padEnd(28)}  ${intervals}  ${intervals}`);
+	variants.forEach((variant, v) => {
+		const pooled: number[][] = [];
+		const alone: number[][] = [];
+		for (const group of groups) {
+			const scores = group.map((r) => r.scores[v]);
+			if (scores.some((s) => s === null)) continue;
+			const shares = pooledMisses(group, scores as Score[]);
+			if (shares === null) continue;
+			pooled.push(shares);
+			alone.push(...scores.map((s) => s!.misses));
+		}
+		if (pooled.length === 0) return;
+		const average = (all: number[][]) => WINDOWS.map((_, w) => mean(all.map((shares) => shares[w])));
+		console.log(`  ${variant.padEnd(26)}  ${misses(average(pooled))}  ${misses(average(alone))}`);
+	});
+}
+
+// A group's misses over each of WINDOWS, at the scans every site in it was
+// scored at: each site's output and its model scaled by its own ratio, as
+// shares of its capacity, summed, then scored by the sum's own ratio.
+function pooledMisses(group: SiteResult[], scores: Score[]): number[] | null {
+	const at = scores.map((s) => new Map(s.rows.map((k, i) => [k, i])));
+	const rows = scores[0].rows.filter((k) => at.every((index) => index.has(k)));
+	if (rows.length === 0) return null;
+	const summed = (share: (s: Score, i: number) => number) =>
+		rows.map((k) => scores.reduce((total, s, j) => total + share(s, at[j].get(k)!) / group[j].site.capacity, 0));
+	const output = summed((s, i) => s.output[i]);
+	const model = summed((s, i) => s.ratio * s.model[i]);
+	const ratio = output.reduce((a, b) => a + b, 0) / model.reduce((a, b) => a + b, 0);
+	return WINDOWS.map((window) => windowMiss(rows.map(window.key), output, model, ratio));
+}
 
 // Output over the model by the satellite's clear-sky index and the sun's height.
 const totals: Cells = new Map();

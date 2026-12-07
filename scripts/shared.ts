@@ -254,3 +254,49 @@ export function correlation(xs: number[], ys: number[]): number {
 	});
 	return covariance / Math.sqrt(vx * vy);
 }
+
+// How far output missed the model scaled by `ratio`, window by window: each
+// value counts towards the window its key names (a half-hour's start, say,
+// or a date), and the windows' misses are summed as a share of the output.
+export function windowMiss(
+	keys: readonly (number | string)[],
+	observed: number[],
+	modelled: number[],
+	ratio: number,
+): number {
+	const misses = new Map<number | string, number>();
+	let total = 0;
+	keys.forEach((key, i) => {
+		misses.set(key, (misses.get(key) ?? 0) + observed[i] - ratio * modelled[i]);
+		total += observed[i];
+	});
+	let miss = 0;
+	for (const difference of misses.values()) miss += Math.abs(difference);
+	return miss / total;
+}
+
+export function distanceKm(a: { lat: number; long: number }, b: { lat: number; long: number }): number {
+	const radians = (degrees: number) => (degrees * Math.PI) / 180;
+	const h =
+		Math.sin(radians(b.lat - a.lat) / 2) ** 2 +
+		Math.cos(radians(a.lat)) * Math.cos(radians(b.lat)) * Math.sin(radians(b.long - a.long) / 2) ** 2;
+	return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
+
+// Places grouped with those within `km` of them, as each group's places'
+// indices: first the place with the most others within `km`, with those
+// others, then the same among the places left. Places with none are left out.
+export function nearbyGroups(places: { lat: number; long: number }[], km: number): number[][] {
+	const left = new Set(places.keys());
+	const groups: number[][] = [];
+	for (;;) {
+		let group: number[] = [];
+		for (const i of left) {
+			const near = [...left].filter((j) => j !== i && distanceKm(places[i], places[j]) < km);
+			if (near.length > 0 && near.length + 1 > group.length) group = [i, ...near];
+		}
+		if (group.length === 0) return groups;
+		groups.push(group);
+		for (const i of group) left.delete(i);
+	}
+}
