@@ -48,9 +48,12 @@ const MAX_STAGE_SPREAD_MONTHS = 12;
 // commissioned. Tauhei (150 MW at Waihou 110 kV, May 2026) did as 13.2 MW at
 // Waihou 33 kV, 8.9 MW of it registered at Piako until October; grid load at
 // Waihou showed none of it as local generation. A farm with no commissioning
-// date isn't commissioned yet, so it's taken to be commissioning in EMI's
-// latest month: Ruakākā (130 MW at Bream Bay) and a 3.8 MW step at Bream Bay
-// in October 2026 that its load doesn't show either.
+// date isn't commissioned yet: it isn't in dispatch, so nothing at its GXP is
+// counted there, and it claims nothing. Ruakākā (130 MW at Bream Bay) used to
+// be taken to be commissioning in EMI's latest month and claim a 3.8 MW step
+// at Bream Bay in October 2026, but Bream Bay's load showed it as local
+// generation: from late October its midday load fell about 4 MW while its
+// night load held, and it fitted about 1.9 times the estimate without it.
 const COMMISSIONING_MONTHS = 1;
 // The registry moving a system between NSPs takes it off one and adds it to
 // the other in the same month, give or take rooftops: 8.88 MW and 8.90 MW
@@ -181,26 +184,28 @@ export function stepParts(step: CapacityStep): CapacityStep[] {
 	];
 }
 
-// Works out which capacity steps are dispatched solar farms, given EMI's latest
-// month end. Farms connected straight to the grid have no NSP in EMI, so only
-// get the steps at their GXP around when they're commissioned (see
-// COMMISSIONING_MONTHS).
-export function attributeStepsToFarms(steps: CapacityStep[], farms: SolarFarm[], latestMonthEnd: string): FarmStep[] {
+// Works out which capacity steps are dispatched solar farms. Farms connected
+// straight to the grid have no NSP in EMI, so only get the steps at their GXP
+// around when they're commissioned (see COMMISSIONING_MONTHS), and farms not
+// commissioned yet get none.
+export function attributeStepsToFarms(steps: CapacityStep[], farms: SolarFarm[]): FarmStep[] {
 	const unclaimed = [...steps].sort((a, b) => a.monthEnd.localeCompare(b.monthEnd));
 	const claimed: FarmStep[] = [];
 
 	// Oldest first, so a farm can't take the steps of a newer one at its GXP.
-	const byCommissioning = [...farms].sort((a, b) => (a.commissioned ?? "9999").localeCompare(b.commissioned ?? "9999"));
-	for (const farm of byCommissioning) {
+	const commissioned = farms
+		.filter((farm): farm is SolarFarm & { commissioned: string } => farm.commissioned !== null)
+		.sort((a, b) => a.commissioned.localeCompare(b.commissioned));
+	for (const farm of commissioned) {
 		const gxp = farm.node.slice(0, 3);
-		const earliest = farm.commissioned ? monthIndex(farm.commissioned) - LEAD_MONTHS : -Infinity;
+		const earliest = monthIndex(farm.commissioned) - LEAD_MONTHS;
 		const candidates = unclaimed.filter((step) => step.nsp.startsWith(gxp) && monthIndex(step.monthEnd) >= earliest);
 
 		const min = farm.capacityMw * MIN_MATCH;
 		const max = farm.capacityMw * MAX_MATCH;
 		const first = candidates.find((step) => step.mw >= farm.capacityMw * MIN_FIRST_STAGE && step.mw <= max);
 		if (!first) {
-			for (const step of commissioningSteps(farm, candidates, latestMonthEnd)) {
+			for (const step of commissioningSteps(farm.commissioned, farm.capacityMw, candidates)) {
 				unclaimed.splice(unclaimed.indexOf(step), 1);
 				claimed.push({ ...step, node: farm.node, name: farm.name });
 			}
@@ -231,14 +236,13 @@ export function attributeStepsToFarms(steps: CapacityStep[], farms: SolarFarm[],
 
 // Steps from a little before a farm was commissioned to the month after, up to
 // its capacity.
-function commissioningSteps(farm: SolarFarm, steps: CapacityStep[], latestMonthEnd: string): CapacityStep[] {
-	const commissioned = monthIndex(farm.commissioned ?? latestMonthEnd);
+function commissioningSteps(commissioned: string, capacityMw: number, steps: CapacityStep[]): CapacityStep[] {
 	const claimed: CapacityStep[] = [];
 	let total = 0;
 	for (const step of steps) {
-		const monthsAfter = monthIndex(step.monthEnd) - commissioned;
+		const monthsAfter = monthIndex(step.monthEnd) - monthIndex(commissioned);
 		if (monthsAfter < -LEAD_MONTHS || monthsAfter > COMMISSIONING_MONTHS) continue;
-		if (total + step.mw > farm.capacityMw * MAX_MATCH) continue;
+		if (total + step.mw > capacityMw * MAX_MATCH) continue;
 		claimed.push(step);
 		total += step.mw;
 	}
