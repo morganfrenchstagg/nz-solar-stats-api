@@ -154,15 +154,13 @@ describe("following systems that leave the registry", () => {
 describe("attributeStepsToFarms", () => {
 	it("claims a farm that shows up in EMI before its commissioning date", () => {
 		const steps = findCapacitySteps(emiRows("ISL0661ORONGN"));
-		expect(summarise(attributeStepsToFarms(steps, [kowhaiPark], "2026-09-30"))).toEqual([
-			["Kōwhai Park", "2026-07-31", 160.1],
-		]);
+		expect(summarise(attributeStepsToFarms(steps, [kowhaiPark]))).toEqual([["Kōwhai Park", "2026-07-31", 160.1]]);
 	});
 
 	it("claims every stage of a staged farm but not a later farm at the same NSP", () => {
 		const steps = findCapacitySteps(emiRows("HLY0331WAIKGN"));
 		expect(summarise(steps)).toContainEqual(["HLY0331WAIKGN", "2026-03-31", 9.9]);
-		expect(summarise(attributeStepsToFarms(steps, [taiohi], "2026-09-30"))).toEqual([
+		expect(summarise(attributeStepsToFarms(steps, [taiohi]))).toEqual([
 			["Taiohi", "2025-10-31", 12.7],
 			["Taiohi", "2025-11-30", 9.6],
 		]);
@@ -171,7 +169,7 @@ describe("attributeStepsToFarms", () => {
 	it("tells apart farms sharing an NSP and leaves undispatched farms alone", () => {
 		const steps = findCapacitySteps(emiRows("MTO0331NPOWGN"));
 		expect(summarise(steps)).toContainEqual(["MTO0331NPOWGN", "2024-05-31", 4.5]);
-		expect(summarise(attributeStepsToFarms(steps, [papareireia, tePunaMauri], "2026-09-30"))).toEqual([
+		expect(summarise(attributeStepsToFarms(steps, [papareireia, tePunaMauri]))).toEqual([
 			["Te Puna Mauri ō Omaru", "2024-12-31", 16.8],
 			["Papareireiā", "2025-11-30", 9],
 			["Papareireiā", "2026-04-30", 8.6],
@@ -181,14 +179,12 @@ describe("attributeStepsToFarms", () => {
 	it("stops claiming once a farm's capacity is accounted for", () => {
 		const steps = findCapacitySteps(emiRows("ASB0661EASHGN"));
 		expect(summarise(steps)).toContainEqual(["ASB0661EASHGN", "2024-12-31", 6.4]);
-		expect(summarise(attributeStepsToFarms(steps, [lauriston], "2026-09-30"))).toEqual([
-			["Lauriston", "2024-11-30", 48.3],
-		]);
+		expect(summarise(attributeStepsToFarms(steps, [lauriston]))).toEqual([["Lauriston", "2024-11-30", 48.3]]);
 	});
 
 	it("claims a farm registered long after it was commissioned", () => {
 		const steps = findCapacitySteps(emiRows("EDG0331HEDLGN"));
-		expect(summarise(attributeStepsToFarms(steps, [omeheu, rangitaiki], "2026-09-30"))).toEqual([
+		expect(summarise(attributeStepsToFarms(steps, [omeheu, rangitaiki]))).toEqual([
 			["Rangitaiki", "2025-08-31", 23.5],
 			["Omeheu", "2026-05-31", 28.7],
 		]);
@@ -197,18 +193,22 @@ describe("attributeStepsToFarms", () => {
 	it("claims steps at a grid-connected farm's GXP around when it's commissioned", () => {
 		const steps = findCapacitySteps([...emiRows("WHU0331POCOGN"), ...emiRows("PAO1101POCOGN")]);
 		// Piako's May step was local generation, apart from what moved to Waihou.
-		expect(summarise(attributeStepsToFarms(steps, [tauhei], "2026-10-31"))).toEqual([["Tauhei", "2026-05-31", 13.3]]);
+		expect(summarise(attributeStepsToFarms(steps, [tauhei]))).toEqual([["Tauhei", "2026-05-31", 13.3]]);
 		const later = { ...tauhei, commissioned: "2026-07-01T00:00:00.000Z" };
 		const earlier = { ...tauhei, commissioned: "2026-01-01T00:00:00.000Z" };
-		expect(attributeStepsToFarms(steps, [later], "2026-10-31")).toHaveLength(1);
-		expect(attributeStepsToFarms(steps, [earlier], "2026-10-31")).toEqual([]);
+		expect(attributeStepsToFarms(steps, [later])).toHaveLength(1);
+		expect(attributeStepsToFarms(steps, [earlier])).toEqual([]);
 	});
 
-	it("takes a farm that isn't commissioned yet to be commissioning now", () => {
+	it("leaves a farm that isn't commissioned yet without steps", () => {
+		// Its output isn't in dispatch, so Bream Bay's October step is local
+		// generation, as its load showed.
 		const steps = findCapacitySteps(emiRows("BRB0331NPOWGN"));
-		expect(summarise(attributeStepsToFarms(steps, [ruakaka], "2026-10-31"))).toEqual([
+		expect(summarise(steps)).toContainEqual(["BRB0331NPOWGN", "2026-10-31", 3.8]);
+		expect(attributeStepsToFarms(steps, [ruakaka])).toEqual([]);
+		const commissioned = { ...ruakaka, commissioned: "2026-12-01T00:00:00.000Z" };
+		expect(summarise(attributeStepsToFarms(steps, [commissioned]))).toEqual([
 			["Ruakākā Solar Farm", "2026-10-31", 3.8],
 		]);
-		expect(attributeStepsToFarms(steps, [ruakaka], "2027-03-31")).toEqual([]);
 	});
 });

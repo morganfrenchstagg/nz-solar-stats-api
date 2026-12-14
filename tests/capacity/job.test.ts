@@ -265,6 +265,45 @@ describe("runCapacityJob", () => {
 		]);
 	});
 
+	it("takes a farm-sized step out once it's known to have stopped generating", async () => {
+		// Maungaturoto's undispatched 4.5 MW of May 2024 stopped in October 2026
+		// (OFFLINE_STEPS).
+		const csv = [
+			...emiCsv.split("\r\n").slice(0, 13),
+			"30/04/2024,MTO0331NPOWGN,MTO0331NPOWGN,All combined,Solar (All),472,3.10000,2.635,5.583,2,9.190",
+			"31/05/2024,MTO0331NPOWGN,MTO0331NPOWGN,All combined,Solar (All),481,3.15000,7.195,14.958,9,506.594",
+			"31/08/2026,MTO0331NPOWGN,MTO0331NPOWGN,All combined,Solar (All),690,4.50000,9.700,14.058,8,8.000",
+			"30/09/2026,MTO0331NPOWGN,MTO0331NPOWGN,All combined,Solar (All),698,4.55000,9.763,13.987,8,7.900",
+			"31/10/2026,MTO0331NPOWGN,MTO0331NPOWGN,All combined,Solar (All),709,4.62000,9.874,13.927,11,10.100",
+			"",
+		].join("\r\n");
+		mockSources(csv, generators, [
+			{
+				long: 174.42,
+				lat: -36.11,
+				siteId: "MTO",
+				description: "Maungaturoto",
+				type: "ACSTN",
+				gridZone: 1,
+				island: "north",
+			},
+		]);
+		await runCapacityJob(env, now);
+
+		const capacity = await env.DB.prepare(
+			`SELECT month_end, installed_mw, round(offline_mw, 1) AS offline, round(distributed_mw, 1) AS distributed,
+				round(step_mw, 1) AS step FROM solar_capacity ORDER BY month_end`,
+		).all();
+		// Off from September's snapshot, which the first days of October are built on.
+		expect(capacity.results).toEqual([
+			{ month_end: "2024-04-30", installed_mw: 2.635, offline: 0, distributed: 2.6, step: 0 },
+			{ month_end: "2024-05-31", installed_mw: 7.195, offline: 0, distributed: 7.2, step: 4.5 },
+			{ month_end: "2026-08-31", installed_mw: 9.7, offline: 0, distributed: 9.7, step: 0 },
+			{ month_end: "2026-09-30", installed_mw: 9.763, offline: 4.5, distributed: 5.3, step: -4.5 },
+			{ month_end: "2026-10-31", installed_mw: 9.874, offline: 4.5, distributed: 5.4, step: 0 },
+		]);
+	});
+
 	it("only rewrites the tables when the source data has changed", async () => {
 		await runCapacityJob(env, now);
 		expect((await runCapacityJob(env, now)).changed).toBe(false);

@@ -15,9 +15,16 @@ export const capacity = z.object({
 		.describe(
 			"The part of installedMw belonging to solar farms the System Operator dispatches, whose output is already in public generation data. This is their registry nameplate, which can exceed their dispatch capacity.",
 		),
+	offlineMw: z
+		.number()
+		.describe(
+			"The part of installedMw in farm-sized systems still in the registry that grid load shows have stopped generating",
+		),
 	distributedMw: z
 		.number()
-		.describe("installedMw minus dispatchedMw: solar that isn't counted in public generation data, in MW AC"),
+		.describe(
+			"installedMw minus dispatchedMw and offlineMw: generating solar that isn't counted in public generation data, in MW AC",
+		),
 	stepMw: z
 		.number()
 		.describe(
@@ -32,5 +39,6 @@ export const capacityColumns = `
 	sum(icp_count) AS icpCount,
 	round(sum(installed_mw), 3) AS installedMw,
 	round(sum(dispatched_mw), 3) AS dispatchedMw,
+	round(sum(offline_mw), 3) AS offlineMw,
 	round(sum(distributed_mw), 3) AS distributedMw,
 	round(sum(step_mw), 3) AS stepMw`;
