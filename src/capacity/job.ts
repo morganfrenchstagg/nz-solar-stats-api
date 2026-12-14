@@ -7,6 +7,7 @@ import {
 } from "./dispatchedSolar";
 import { fetchDispatchedSolarFarms, fetchSubstations } from "./electricityMap";
 import { fetchEmiSolarCapacity } from "./emi";
+import { offlineParts } from "./offlineSteps";
 
 // D1 limits the size of a single value, so big inserts are split up.
 const INSERT_CHUNK_ROWS = 1000;
@@ -44,7 +45,7 @@ export async function runCapacityJob(env: Env, now = new Date()): Promise<Capaci
 	}
 
 	const steps = findCapacitySteps(emiRows);
-	const farmSteps = attributeStepsToFarms(steps, farms, latestMonthEnd);
+	const farmSteps = attributeStepsToFarms(steps, farms);
 	// Farm-sized steps that aren't dispatched farms stay in distributed_mw,
 	// but are kept apart so they aren't mistaken for steady growth.
 	const otherSteps = steps.filter(
@@ -55,7 +56,12 @@ export async function runCapacityJob(env: Env, now = new Date()): Promise<Capaci
 	const farmParts = mergeParts(
 		farmSteps.flatMap((step) => stepParts(step).map((part) => ({ ...part, node: step.node, name: step.name }))),
 	);
-	const otherParts = otherSteps.flatMap(stepParts);
+	// Farm-sized steps the registry has but grid load shows have stopped.
+	const offline = offlineParts(otherSteps);
+	if (offline.unmatched.length > 0) {
+		console.warn(`Offline steps with no undispatched step to match: ${JSON.stringify(offline.unmatched)}`);
+	}
+	const otherParts = [...otherSteps.flatMap(stepParts), ...offline.steps];
 	const farmsNotInEmi = farms
 		.filter((farm) => !farmSteps.some((step) => step.node === farm.node))
 		.map((farm) => farm.name);
@@ -69,6 +75,7 @@ export async function runCapacityJob(env: Env, now = new Date()): Promise<Capaci
 		row.capacityMw,
 		sumMw(farmParts.filter((part) => part.nsp === row.nsp && part.monthEnd <= row.monthEnd)),
 		sumMw(otherParts.filter((part) => part.nsp === row.nsp && part.monthEnd === row.monthEnd)),
+		sumMw(offline.offline.filter((part) => part.nsp === row.nsp && part.monthEnd <= row.monthEnd)),
 	]);
 	const stepRows = farmParts.map((s) => [s.node, s.name, s.nsp, s.monthEnd, s.mw]);
 
@@ -92,7 +99,7 @@ export async function runCapacityJob(env: Env, now = new Date()): Promise<Capaci
 			...insertRows(
 				db,
 				"solar_capacity",
-				["nsp", "gxp", "month_end", "icp_count", "installed_mw", "dispatched_mw", "step_mw"],
+				["nsp", "gxp", "month_end", "icp_count", "installed_mw", "dispatched_mw", "step_mw", "offline_mw"],
 				capacityRows,
 			),
 			db.prepare("DELETE FROM dispatched_solar_steps"),

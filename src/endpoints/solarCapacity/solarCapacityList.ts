@@ -73,6 +73,7 @@ function sumCapacity(rows: Capacity[]): Capacity {
 		icpCount: sum("icpCount"),
 		installedMw: sum("installedMw"),
 		dispatchedMw: sum("dispatchedMw"),
+		offlineMw: sum("offlineMw"),
 		distributedMw: sum("distributedMw"),
 		stepMw: sum("stepMw"),
 	};

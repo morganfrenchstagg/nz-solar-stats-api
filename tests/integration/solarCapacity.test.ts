@@ -37,7 +37,14 @@ describe("Solar capacity API", () => {
 			expect(response.status).toBe(200);
 			expect(body.result).toEqual({
 				monthEnd: "2026-07-31",
-				total: { icpCount: 8398, installedMw: 288.733, dispatchedMw: 214.771, distributedMw: 73.962, stepMw: 0 },
+				total: {
+					icpCount: 8398,
+					installedMw: 288.733,
+					dispatchedMw: 214.771,
+					offlineMw: 0,
+					distributedMw: 73.962,
+					stepMw: 0,
+				},
 				gxps: [
 					{
 						gxp: "ISL",
@@ -45,6 +52,7 @@ describe("Solar capacity API", () => {
 						icpCount: 7474,
 						installedMw: 216.445,
 						dispatchedMw: 160.12,
+						offlineMw: 0,
 						distributedMw: 56.325,
 						stepMw: 0,
 					},
@@ -54,6 +62,7 @@ describe("Solar capacity API", () => {
 						icpCount: 924,
 						installedMw: 72.288,
 						dispatchedMw: 54.651,
+						offlineMw: 0,
 						distributedMw: 17.637,
 						stepMw: 0,
 					},
@@ -74,6 +83,7 @@ describe("Solar capacity API", () => {
 					icpCount: 7310,
 					installedMw: 55.031,
 					dispatchedMw: 0,
+					offlineMw: 0,
 					distributedMw: 55.031,
 					stepMw: 0,
 				},
@@ -106,6 +116,7 @@ describe("Solar capacity API", () => {
 						icpCount: 7310,
 						installedMw: 55.031,
 						dispatchedMw: 0,
+						offlineMw: 0,
 						distributedMw: 55.031,
 						stepMw: 0,
 					},
@@ -114,6 +125,7 @@ describe("Solar capacity API", () => {
 						icpCount: 7474,
 						installedMw: 216.445,
 						dispatchedMw: 160.12,
+						offlineMw: 0,
 						distributedMw: 56.325,
 						stepMw: 0,
 					},
