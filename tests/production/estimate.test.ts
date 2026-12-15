@@ -7,6 +7,7 @@ import {
 	estimateProduction,
 	FARM,
 	ROOF_FACINGS,
+	ROOFTOP_GENERATING_SHARE,
 	ROOFTOP,
 } from "../../src/production/estimate";
 import { planeOfArrayWm2, sunAt } from "../../src/production/solar";
@@ -134,6 +135,28 @@ describe("estimateProduction", () => {
 		expect(estimateProduction(gxps, weather, null)).toEqual([
 			{ ...gxps[0], productionMw: null, irradianceWm2: null, temperatureC: null, profileMw: [0, noonMw, 0] },
 		]);
+	});
+
+	describe("by island", () => {
+		const at = (island: string, farmMw = 0) => {
+			const [isl] = estimateProduction([{ ...gxps[0], farmMw, island }], weather, null);
+			return isl;
+		};
+
+		it("scales North Island rooftops by the share of registered capacity that generates", () => {
+			expect(at("north").profileMw[1]).toBeCloseTo(ROOFTOP_GENERATING_SHARE.north * noonMw, 2);
+			expect(at("south").profileMw[1]).toBe(noonMw);
+		});
+
+		it("doesn't scale farm-sized steps", () => {
+			const farmsOnly = (island: string) => at(island, 10).profileMw[1];
+			expect(farmsOnly("north")).toBe(farmsOnly("south"));
+		});
+
+		it("doesn't serve the island", () => {
+			expect(at("north")).not.toHaveProperty("island");
+			expect(at("north").distributedMw).toBe(10);
+		});
 	});
 
 	describe("with a metered farm", () => {

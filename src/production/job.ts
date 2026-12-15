@@ -76,7 +76,7 @@ export async function estimateDay(db: D1Database, himawari: HimawariReadingsSour
 	// latest plus growth since at its recent rate (see production/capacity.ts).
 	const { results: months } = await db
 		.prepare(
-			`SELECT c.gxp, g.name, g.lat, g.long, c.month_end AS monthEnd,
+			`SELECT c.gxp, g.name, g.island, g.lat, g.long, c.month_end AS monthEnd,
 				round(sum(c.distributed_mw), 3) AS distributedMw, round(sum(c.step_mw), 3) AS stepMw
 			FROM solar_capacity c JOIN gxps g ON g.site_id = c.gxp
 			WHERE c.month_end <= ?1 AND c.month_end > date(?1, '-14 months')
@@ -102,6 +102,7 @@ export async function estimateDay(db: D1Database, himawari: HimawariReadingsSour
 export interface GxpCapacityMonth extends CapacityMonth {
 	gxp: string;
 	name: string;
+	island: string;
 	lat: number;
 	long: number;
 }
@@ -111,6 +112,7 @@ export interface GxpCapacities {
 	gxps: {
 		gxp: string;
 		name: string;
+		island: string;
 		lat: number;
 		long: number;
 		distributedMw: number;
@@ -130,11 +132,12 @@ export function gxpCapacities(months: GxpCapacityMonth[], farmMw: Map<string, nu
 		// A GXP missing from the latest snapshot has left EMI's data.
 		.filter((history) => history[history.length - 1].monthEnd === capacityMonthEnd)
 		.map((history) => {
-			const { gxp, name, lat, long } = history[0];
+			const { gxp, name, island, lat, long } = history[0];
 			const estimate = capacityAt(history, date)!;
 			return {
 				gxp,
 				name,
+				island,
 				lat,
 				long,
 				distributedMw: round(estimate.capacityMw),
@@ -173,7 +176,13 @@ export function productionEstimate(
 	meteredFarms: MeteredFarm[] = [],
 	forecastOnly?: DayWeather,
 ) {
-	const capacities = gxps.map(({ gxp, name, distributedMw, farmMw }) => ({ gxp, name, distributedMw, farmMw }));
+	const capacities = gxps.map(({ gxp, name, island, distributedMw, farmMw }) => ({
+		gxp,
+		name,
+		island,
+		distributedMw,
+		farmMw,
+	}));
 	const estimates = estimateProduction(capacities, weather, at, meteredFarms);
 	// Only the sunlight differs: Rānui's readings are used in both.
 	const forecastProfiles =
