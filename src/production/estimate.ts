@@ -75,7 +75,20 @@ export interface GxpCapacity {
 	name: string;
 	distributedMw: number;
 	farmMw: number; // part of distributedMw
+	island?: string; // "north" or "south"; only for ROOFTOP_GENERATING_SHARE, not served
 }
+
+// How much of a GXP's registered rooftop capacity makes power, by island.
+// North Island GXPs' load falls 1.2–1.4× less per modelled MW than South
+// Island GXPs' in every season, and their solar exports into the grid (EMI's
+// reconciled injection, all retailers, less each day's overnight base) are
+// 1.35–1.55× lower per modelled MWh in every month from January to October
+// 2026, summer included, with commercial and battery shares allowed for. The
+// model per real kW fits PVOutput's roofs on both islands (1.01 North, 1.05
+// South), so it's the registered capacity: a North Island MW makes about 85%
+// of what a South Island one does. Farm-sized steps are modelled as farms
+// and aren't scaled.
+export const ROOFTOP_GENERATING_SHARE: Record<string, number> = { north: 0.85 };
 
 // A farm-sized step whose own output is metered, like Rānui at Blenheim. Its
 // readings are used in place of the farm array wherever there are any; the
@@ -175,11 +188,12 @@ export function estimateProduction(
 	at: Date | null,
 	meteredFarms: MeteredFarm[] = [],
 ): GxpProduction[] {
-	return gxps.map((gxp) => {
+	return gxps.map(({ island, ...gxp }) => {
 		const location = weather.locations[gxp.gxp];
 		const farm = meteredFarms.find((metered) => metered.gxp === gxp.gxp);
 		const meteredMw = farm ? Math.min(farm.capacityMw, gxp.farmMw) : 0;
-		const capacity = { rooftopMw: gxp.distributedMw - gxp.farmMw, farmMw: gxp.farmMw - meteredMw };
+		const generating = (island && ROOFTOP_GENERATING_SHARE[island]) || 1;
+		const capacity = { rooftopMw: (gxp.distributedMw - gxp.farmMw) * generating, farmMw: gxp.farmMw - meteredMw };
 		// The metered farm's readings from `from` to `to`, or its array's output.
 		const outputMw = (sky: Sky, sun: Sun, temperatureC: number, from: number, to: number) => {
 			let mw = estimateOutputMw(capacity, sky, sun, temperatureC);

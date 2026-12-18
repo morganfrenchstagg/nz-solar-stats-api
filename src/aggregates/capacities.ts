@@ -9,7 +9,7 @@ export class CapacityHistory {
 	static async load(db: D1Database): Promise<CapacityHistory> {
 		const { results } = await db
 			.prepare(
-				`SELECT c.gxp, g.name, g.lat, g.long, c.month_end AS monthEnd,
+				`SELECT c.gxp, g.name, g.island, g.lat, g.long, c.month_end AS monthEnd,
 					round(sum(c.distributed_mw), 3) AS distributedMw, round(sum(c.step_mw), 3) AS stepMw
 				FROM solar_capacity c JOIN gxps g ON g.site_id = c.gxp
 				GROUP BY c.gxp, c.month_end

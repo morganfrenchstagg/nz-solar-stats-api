@@ -10,7 +10,9 @@ import { addMonths, monthBounds } from "./periods";
 // days add up, changes the fingerprint by itself.
 // 2: Rānui held to its export limit, which the reference day has no farm at
 // Blenheim to show.
-export const MODEL_REVISION = 2;
+// 3: North Island rooftops scaled by ROOFTOP_GENERATING_SHARE; the reference
+// day's GXPs are both in the South Island.
+export const MODEL_REVISION = 3;
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -39,13 +41,23 @@ export function referenceDay() {
 			{
 				gxp: "ISL",
 				name: "Islington",
+				island: "south",
 				lat: -43.5,
 				long: 172.5,
 				monthEnd,
 				distributedMw: 50 + 0.8 * i + (i >= 6 ? 5 : 0),
 				stepMw: i === 6 ? 5 : 0,
 			},
-			{ gxp: "BLN", name: "Blenheim", lat: -41.5, long: 173.96, monthEnd, distributedMw: 3 + 0.05 * i, stepMw: 0 },
+			{
+				gxp: "BLN",
+				name: "Blenheim",
+				island: "south",
+				lat: -41.5,
+				long: 173.96,
+				monthEnd,
+				distributedMw: 3 + 0.05 * i,
+				stepMw: 0,
+			},
 		];
 	})
 		.flat()
