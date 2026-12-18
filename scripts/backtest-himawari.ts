@@ -38,6 +38,11 @@
 //
 //   npm run backtest:himawari -- --roofs --from 2025-12-11 --to 2026-12-04
 //
+// --stations <dir> tests the sunlight itself against MetService's weather
+// station pyranometers, kept in <dir> as the stations API returns them
+// (catalog.json and days/<id>-<date>.json): each scan against the station's
+// 1-minute GHI around it, at stations whose box has every pixel kept.
+//
 // Each roof is modelled facing the way it says it does, with its own panel
 // and inverter sizes, and its output is read on whichever clock fits best:
 // NZ time, or NZST or NZDT all year. Days it reported nothing, or output
@@ -202,6 +207,11 @@ const cache = option("cache", ".cache/himawari");
 const withJaxa = flag("jaxa");
 const withRoofs = flag("roofs");
 const pvoutput = option("pvoutput", ".cache/pvoutput");
+// MetService's weather stations, kept as catalog.json and days/<id>-<date>.json
+// (the stations API's own responses): each station's pyranometer, 1-minute
+// mean W/m² on a level sensor, against the readings' GHI at its box.
+const stationsFrom = option("stations", "");
+const withStations = stationsFrom !== "";
 const maxTanZenith = option("max-tan-zenith", "");
 const rowsTo = option("rows", "");
 // Band 13's scans (10.4 µm infrared), kept by himawari-scans --band 13 at the
@@ -243,7 +253,7 @@ const badBt =
 	!(btAir === "monthly" || btAir === "forecast" || Number.isFinite(Number(btAir)));
 if (from > to || heights.some((h) => !(h >= 0)) || !existsSync(join(cache, "pixels.json")) || badBt) {
 	console.error(
-		"Usage: npm run backtest:himawari -- [--from date] [--to date] [--height km,km...] [--max-tan-zenith n] [--rows prefix] [--tables file] [--jaxa] [--roofs] [--pvoutput dir] [--skip site,site] [--cache dir] [--ir dir [--bt-height km] [--bt-air °C|forecast] [--bt-background read|own|first] [--bt-cloudy index]]",
+		"Usage: npm run backtest:himawari -- [--from date] [--to date] [--height km,km...] [--max-tan-zenith n] [--rows prefix] [--tables file] [--jaxa] [--roofs] [--stations dir] [--pvoutput dir] [--skip site,site] [--cache dir] [--ir dir [--bt-height km] [--bt-air °C|forecast] [--bt-background read|own|first] [--bt-cloudy index]]",
 	);
 	if (!existsSync(join(cache, "pixels.json")))
 		console.error(`No scans kept in ${cache}: run npm run himawari-scans first.`);
@@ -307,6 +317,11 @@ interface Fit {
 	// With `options`, the model with light reflected off the glass, or with
 	// another share of the direct sun reaching the panels.
 	model: (sky: Sky, time: number, temperatureC: number, options?: ModelOptions) => number;
+	// The light on its panels (W/m², averaged over the ways they face) with
+	// this share of the direct sun reaching them, and its panels per inverter:
+	// written with --rows, so panel terms can be refitted from them.
+	poa?: (sky: Sky, time: number, beamShare: number) => number;
+	dcToAc?: number;
 }
 
 function placed(lat: number, long: number) {
@@ -364,6 +379,28 @@ function farmMw(
 	}
 }
 
+// The light on a farm's panels in a layout, averaged over its facings.
+function farmPoaWm2(
+	layout: Layout,
+	sky: Sky,
+	time: number,
+	farm: { lat: number; long: number },
+	share: number,
+): number {
+	const sun = sunAt(time, farm.lat, farm.long);
+	const on = (facing: Facing) => planeOfArrayWm2(sky, sun, facing, { beamShare: share });
+	switch (layout) {
+		case "fixed 25° N":
+			return on(FARM);
+		case "fixed 10° N":
+			return on({ tiltDeg: 10, azimuthDeg: 0 });
+		case "10° east-west":
+			return (on({ tiltDeg: 10, azimuthDeg: 90 }) + on({ tiltDeg: 10, azimuthDeg: 270 })) / 2;
+		case "tracker":
+			return on(trackerFacing(sun));
+	}
+}
+
 // The dispatched farms, each modelled in every layout.
 async function farmSites(): Promise<Site[]> {
 	const dispatchDates: string[] = [];
@@ -386,6 +423,8 @@ async function farmSites(): Promise<Site[]> {
 					outputMw,
 					model: (sky: Sky, time: number, temperatureC: number, options?: ModelOptions) =>
 						farmMw(layout, farm.capacity, sky, time, farm, temperatureC, options),
+					poa: (sky: Sky, time: number, share: number) => farmPoaWm2(layout, sky, time, farm, share),
+					dcToAc: FARM.dcToAc,
 				})),
 				outage: (outputs, modelled) =>
 					maxOf(outputs) < OUTAGE_PEAK_SHARE * farm.capacity && maxOf(modelled) > 0.8 * farm.capacity,
@@ -443,6 +482,14 @@ function roofSites(): Site[] {
 						return watts === null ? null : watts / 1e6;
 					}),
 					model,
+					poa: (sky: Sky, time: number, share: number) => {
+						const sun = sunAt(time, system.lat, system.long);
+						let total = 0;
+						for (const azimuthDeg of azimuths)
+							total += planeOfArrayWm2(sky, sun, { tiltDeg, azimuthDeg }, { beamShare: share });
+						return total / azimuths.length;
+					},
+					dcToAc: array.dcToAc,
 				};
 			}),
 			outage: (outputs, modelled) => maxOf(outputs) < 0.02 * inverterMw && maxOf(modelled) > 0.2 * inverterMw,
@@ -451,7 +498,57 @@ function roofSites(): Site[] {
 	return sites;
 }
 
-const sites = withRoofs ? roofSites() : await farmSites();
+// MetService's stations with a pyranometer whose box the scans were kept for.
+function stationSites(): Site[] {
+	const catalog: { station_id: string; name: string; latitude: number; longitude: number }[] = JSON.parse(
+		readFileSync(join(stationsFrom, "catalog.json"), "utf8"),
+	).stations;
+	console.log(`${from} to ${to}: reading MetService stations and ${T} scan times`);
+	const sites: Site[] = [];
+	for (const station of catalog) {
+		const minutes = new Map<number, number>();
+		for (let date = shiftDate(from, -1); date <= shiftDate(to, 1); date = shiftDate(date, 1)) {
+			const path = join(stationsFrom, "days", `${station.station_id}-${date}.json`);
+			if (!existsSync(path)) continue;
+			const day: { observations: { observation_time: string; solar_irradiance_1min_mean?: number | null }[] } =
+				JSON.parse(readFileSync(path, "utf8"));
+			for (const o of day.observations) {
+				const wm2 = o.solar_irradiance_1min_mean;
+				if (wm2 !== null && wm2 !== undefined) minutes.set(Date.parse(o.observation_time), wm2);
+			}
+		}
+		if (minutes.size === 0) continue;
+		const where = placed(station.latitude, station.longitude);
+		if (where.box.length === 0 || !where.box.every((position) => kept.has(position))) {
+			console.log(`  ${station.station_id} ${station.name}: its box isn't in ${cache}`);
+			continue;
+		}
+		// Each minute is labelled at its end: the scan's 10 minutes are the ten
+		// ending after time − 5 min, with most of them there.
+		const outputMw = labels.map((time, k) => {
+			if (!inRange(k)) return null;
+			let total = 0;
+			let count = 0;
+			for (let end = time - STEP_MS / 2 + 60_000; end <= time + STEP_MS / 2; end += 60_000) {
+				const wm2 = minutes.get(end);
+				if (wm2 === undefined) continue;
+				total += wm2;
+				count++;
+			}
+			return count >= 8 ? total / count : null;
+		});
+		sites.push({
+			name: `${station.station_id} ${station.name}`,
+			capacity: 1000,
+			...where,
+			fits: [{ name: "level", outputMw, model: (sky: Sky) => sky.ghiWm2 }],
+			outage: (outputs, modelled) => maxOf(outputs) < 50 && maxOf(modelled) > 400,
+		});
+	}
+	return sites;
+}
+
+const sites = withStations ? stationSites() : withRoofs ? roofSites() : await farmSites();
 
 // Each site's box, moved for each height, at every kept scan.
 const observed = new Float64Array(T).fill(Number.NaN);
@@ -731,7 +828,7 @@ const bin = (edges: number[], value: number) => edges.findIndex((edge, i) => val
 const results: SiteResult[] = [];
 // With --rows, each scored 10 minutes at each site, for slicing elsewhere.
 const rows = [
-	`site,date,time,elevation,azimuth,clearIndex,ghi,output,model,modelAngular,modelNoBeam,modelFullBeam,cloudIndex,cosZenith,scattering,temperature,bt${heights
+	`site,date,time,elevation,azimuth,clearIndex,ghi,output,model,modelAngular,modelNoBeam,modelFullBeam,poaNoBeam,poaFullBeam,cloudIndex,cosZenith,scattering,temperature,bt${heights
 		.slice(1)
 		.map((h) => `,model${h}`)
 		.join("")}${btCap ? ",modelBt" : ""}`,
@@ -876,6 +973,8 @@ for (const [f, site] of sites.entries()) {
 					angular.toPrecision(5),
 					noBeam.toPrecision(5),
 					fullBeam.toPrecision(5),
+					best.fit.poa ? best.fit.poa(skies[0][k], time, 0).toFixed(1) : "",
+					best.fit.poa ? best.fit.poa(skies[0][k], time, 1).toFixed(1) : "",
 					Number.isNaN(index[k]) ? "" : index[k].toFixed(4),
 					sunGeometry(observed[k], site.lat, site.long).cosZenith.toFixed(4),
 					Number.isNaN(observed[k]) ? "" : scatteringAngle(site.view, observed[k], site.lat, site.long).toFixed(1),
@@ -899,15 +998,15 @@ for (const [f, site] of sites.entries()) {
 }
 
 const pct = (share: number) => `${(share * 100).toFixed(1)}%`;
-const kind = withRoofs ? "roof" : "farm";
+const kind = withStations ? "station" : withRoofs ? "roof" : "farm";
 const excluded = (r: SiteResult) =>
-	skip.has(withRoofs ? r.site.name.split(" ")[0] : r.site.name) ||
+	skip.has(withRoofs || withStations ? r.site.name.split(" ")[0] : r.site.name) ||
 	(withRoofs && (r.scores[0]?.tenMinuteR ?? 0) < MIN_ROOF_R);
 console.log(
-	`\n\n${withRoofs ? "Roofs" : "Farms"}, ${from} to ${to}${jaxa ? ", days JAXA has whole" : ""}. Misses are against each ${kind}'s own ratio of output to model.`,
+	`\n\n${withStations ? "Stations" : withRoofs ? "Roofs" : "Farms"}, ${from} to ${to}${jaxa ? ", days JAXA has whole" : ""}. Misses are against each ${kind}'s own ratio of output to model.`,
 );
 console.log(
-	`${kind.padEnd(22)} ${(withRoofs ? "kW" : "MW").padStart(5)}  ${(withRoofs ? "facing, clock" : "layout").padEnd(14)} days left out  ${variants.map((v) => `| ${v.slice(0, 39).padEnd(39)}`).join("  ")}`,
+	`${kind.padEnd(22)} ${(withStations ? "W/m²" : withRoofs ? "kW" : "MW").padStart(5)}  ${(withRoofs ? "facing, clock" : "layout").padEnd(14)} days left out  ${variants.map((v) => `| ${v.slice(0, 39).padEnd(39)}`).join("  ")}`,
 );
 const intervals = WINDOWS.map((window) => window.name.padStart(6)).join(" ");
 console.log(`${" ".repeat(60)}${variants.map(() => `|  ratio ${intervals}    r`).join("  ")}`);
@@ -961,9 +1060,11 @@ variants.forEach((variant, v) => {
 	);
 });
 console.log(
-	withRoofs
-		? "  Clocks are picked on the first height. Left out: days a roof reported under half its daylight, or next to nothing while the model had it in sun."
-		: "  Layouts are picked on the first height. Left out: days a farm peaked under 60% of its capacity while the model had it over 80%, or had too little output.",
+	withStations
+		? "  Left out: days a station reported under half its daylight, or next to nothing while the readings had sun."
+		: withRoofs
+			? "  Clocks are picked on the first height. Left out: days a roof reported under half its daylight, or next to nothing while the model had it in sun."
+			: "  Layouts are picked on the first height. Left out: days a farm peaked under 60% of its capacity while the model had it over 80%, or had too little output.",
 );
 
 // Sites near each other pooled, as a GXP pools its rooftops, so what one
@@ -1058,9 +1159,10 @@ if (rowsTo) {
 			r.site.lat,
 			r.site.long,
 			r.site.capacity,
+			r.site.fits.find((fit) => fit.name === r.fit)?.dcToAc ?? "",
 		].join(","),
 	);
-	writeFileSync(`${rowsTo}-sites.csv`, `${["site,fit,excluded,lat,long,capacity", ...siteRows].join("\n")}\n`);
+	writeFileSync(`${rowsTo}-sites.csv`, `${["site,fit,excluded,lat,long,capacity,dcToAc", ...siteRows].join("\n")}\n`);
 	console.log(
 		`\nWrote ${rows.length - 1} rows to ${rowsTo}-rows.csv and ${results.length} sites to ${rowsTo}-sites.csv`,
 	);
